@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.2.5
+// @version      0.2.6
 // @description  Check cash and PoPs, and optionally buy PoPs while keeping a cash reserve.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
@@ -213,14 +213,34 @@
     }
   }
 
-  function connectNearby(city) {
-    if (typeof UI === 'undefined' || typeof kmBetween !== 'function' ||
-        typeof isSub !== 'function' || typeof dfAllowed !== 'function' ||
-        typeof glassLvl !== 'function' || typeof DF_SYS === 'undefined' ||
-        typeof techOk !== 'function' || typeof digCost !== 'function' ||
-        typeof sysCost !== 'function' || typeof ampCount !== 'function' ||
-        typeof AMP_COST === 'undefined' || typeof ACT.orderDf !== 'function' ||
-        !Array.isArray(S.links)) return 'Land fibre building unavailable in this game version.';
+  function landNeighbours(city) {
+    const neighbours = new Set();
+    for (const link of S.links || []) {
+      if (link.kind !== 'df' || link.sub) continue;
+      if (link.a === city && link.b !== city) neighbours.add(link.b);
+      else if (link.b === city && link.a !== city) neighbours.add(link.a);
+    }
+    return neighbours;
+  }
+
+  function landBuildingAvailable() {
+    return typeof UI !== 'undefined' && typeof ACT !== 'undefined' &&
+      typeof S !== 'undefined' && Array.isArray(S.links) &&
+      typeof ACT.orderDf === 'function' && typeof opsQuiet === 'function' &&
+      typeof after === 'function' && typeof cityOn === 'function' &&
+      typeof cnCity === 'function' && typeof cnOk === 'function' &&
+      typeof newPopCost === 'function' && typeof kmBetween === 'function' &&
+      typeof isSub === 'function' && typeof dfAllowed === 'function' &&
+      typeof glassLvl === 'function' && typeof DF_SYS !== 'undefined' &&
+      typeof techOk === 'function' && typeof digCost === 'function' &&
+      typeof sysCost === 'function' && typeof ampCount === 'function' &&
+      typeof AMP_COST !== 'undefined';
+  }
+
+  function connectNearby(city, { limit = 2, onBuilt = () => {}, deferExchanges = false } = {}) {
+    const needed = Math.min(limit, 2 - landNeighbours(city).size);
+    if (needed <= 0) return 'Already linked to at least two distinct cities over land fibre.';
+    if (!landBuildingAvailable()) return 'Land fibre building unavailable in this game version.';
     if (glassLvl() < 2) return 'Land fibre building is not unlocked yet.';
     const systems = Object.entries(DF_SYS).filter(([id, system]) =>
       Number.isFinite(system.max) && techOk('sys', id, system.lvl))
@@ -237,7 +257,7 @@
     const built = [];
     const newEndpoints = [];
     for (const candidate of nearby.slice(0, 5)) {
-      if (built.length >= 2 || gameDialogOpen()) break;
+      if (built.length >= needed || gameDialogOpen()) break;
       const destination = candidate.city.id;
       if (isSub(city, destination) || !dfAllowed(city, destination) ||
           S.links.some(link => (link.a === city && link.b === destination) ||
@@ -263,15 +283,75 @@
         throw new Error('Land fibre build did not complete as quoted.');
       }
       built.push(candidate.city.name);
+      onBuilt();
       // Equip newly created endpoints, without recursively building more links.
       if (remote) {
         addResilience(destination);
         newEndpoints.push(destination);
       }
     }
-    for (const destination of newEndpoints) foundExchange(destination);
+    if (!deferExchanges) for (const destination of newEndpoints) foundExchange(destination);
     return built.length ? `Ordered land fibre to ${built.join(', ')} using ${specification.n}.` :
       'No affordable new land links among the five closest cities.';
+  }
+
+  let linkSweep;
+  function checkLinkMaintenance() {
+    const game = currentGame();
+    if (game.error) { linkStatus.textContent = game.error; return true; }
+    const cities = game.cities.filter(city => Object.hasOwn(game.pops, city.id));
+    const missing = cities.filter(city => landNeighbours(city.id).size < 2).length;
+    linkStatus.textContent = `Land-link scan: ${missing} of ${cities.length} owned PoPs need links to two distinct cities.`;
+    // Startup performs this read-only check even before the master checkbox is enabled.
+    if (!autoBuy.checked) return true;
+    if (!missing) { linkSweep = undefined; return true; }
+    if (!landBuildingAvailable()) {
+      linkStatus.textContent = 'Land-link scan unavailable in this game version.';
+      return true;
+    }
+    if (S.mode === 'puzzle' || (typeof pzOn === 'function' && pzOn())) return true;
+    if (glassLvl() < 2) { linkStatus.textContent = 'Land fibre building is not unlocked yet.'; return true; }
+    if (gameDialogOpen()) { linkStatus.textContent += ' Waiting for manual work to close.'; return false; }
+    if (settings.profitableOnly && !isProfitable()) {
+      linkStatus.textContent += ' Waiting for positive monthly profit.';
+      return false;
+    }
+    try {
+      if (!linkSweep || linkSweep.game !== S) {
+        linkSweep = { game: S, cities: cities.map(city => city.id), index: 0 };
+      }
+      let orders = 0, attempted = 0;
+      while (linkSweep.index < linkSweep.cities.length && orders < 5 && attempted < 20) {
+        if (gameDialogOpen() || (settings.profitableOnly && !isProfitable())) return false;
+        const city = linkSweep.cities[linkSweep.index++];
+        if (!Object.hasOwn(S.pops, city) || landNeighbours(city).size >= 2) continue;
+        attempted++;
+        const message = connectNearby(city, { limit: 5 - orders,
+          onBuilt: () => { orders++; }, deferExchanges: true });
+        linkStatus.textContent = `${city.toUpperCase()}: ${message}`;
+      }
+      if (orders) linkStatus.textContent = `Land-link scan: ordered ${orders} links this cycle.`;
+      if (linkSweep.index < linkSweep.cities.length) return false;
+      linkSweep = undefined;
+      return true;
+    } catch (_) {
+      autoBuy.checked = false;
+      automationError = 'Automation stopped: existing PoP link purchase or quote failed. Review the game before enabling again.';
+      linkStatus.textContent = automationError;
+      return false;
+    }
+  }
+
+  function runAutomationCycle() {
+    if (autoBuy.checked && (typeof S === 'undefined' || S !== automatedGame)) {
+      autoBuy.checked = false;
+      automatedGame = undefined;
+      linkSweep = undefined;
+    }
+    // Finish a complete existing-PoP link pass before expansion or IX spending.
+    if (!checkLinkMaintenance()) return;
+    checkAutomation();
+    checkExchangeMaintenance();
   }
 
   function maintainExchange(city) {
@@ -489,6 +569,9 @@
   const automationStatus = add(content, 'p');
   automationStatus.id = rootId + '-automation';
   automationStatus.setAttribute('aria-live', 'polite');
+  const linkStatus = add(content, 'p');
+  linkStatus.id = rootId + '-link-status';
+  linkStatus.setAttribute('aria-live', 'polite');
   const exchangeStatus = add(content, 'p');
   exchangeStatus.id = rootId + '-ix-status';
   exchangeStatus.setAttribute('aria-live', 'polite');
@@ -506,7 +589,8 @@
   autoBuy.addEventListener('change', () => {
     automatedGame = typeof S === 'undefined' ? undefined : S;
     automationError = undefined;
-    checkAutomation();
+    linkSweep = undefined;
+    runAutomationCycle();
   });
 
   let catalogue;
@@ -538,9 +622,10 @@
   refresh.addEventListener('click', redraw);
   panel.addEventListener('toggle', () => { if (panel.open) redraw(); });
   redraw();
+  checkLinkMaintenance();
   checkAutomation();
   // Independent of panel visibility; at most one PoP per check.
-  setInterval(() => { checkAutomation(); checkExchangeMaintenance(); }, 1000);
+  setInterval(runAutomationCycle, 1000);
   const gameCash = document.getElementById('hCash');
   if (gameCash) new MutationObserver(() => { if (panel.open) redraw(); })
     .observe(gameCash, { subtree: true, childList: true, characterData: true });

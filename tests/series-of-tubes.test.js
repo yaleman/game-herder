@@ -6,7 +6,7 @@ const path = require('node:path');
 
 const script = fs.readFileSync(path.join(__dirname, '../series-of-tubes.user.js'), 'utf8');
 
-function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, ix = false, resilience = false, fibre = false, maintenance = false } = {}) {
+function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, ix = false, resilience = false, fibre = false, maintenance = false, owned = [] } = {}) {
   const elements = new Map();
   class Element {
     constructor(tag) {
@@ -165,6 +165,7 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
       context.ACT.buyIx(q);
     };
   }
+  for (const id of owned) context.S.pops[id] = {};
   vm.runInContext(script, context);
   const control = suffix => elements.get(`game-herder-tubes-${suffix}`);
   const enable = () => { control('auto-buy').checked = true; control('auto-buy').listeners.change(); };
@@ -607,8 +608,10 @@ test('maintenance obeys reserve, profitability, free ports, master checkbox and 
   app.control('auto-buy').checked = false;
   app.tick();
   assert.equal(app.ixPorts.length, 0);
+  app.context.portsUsed = () => 8;
   app.enable();
   app.context.S = { ...app.context.S };
+  app.context.portsUsed = () => 0;
   app.tick();
   assert.equal(app.ixPorts.length, 0);
   assert.equal(app.control('auto-buy').checked, false);
@@ -699,7 +702,6 @@ test('IX scan skips many completed sites and processes five outstanding sites pe
   })) });
   for (let i = 0; i < 100; i++) app.context.S.myIx[`site${i}`] = {};
   app.enable();
-  app.tick();
   assert.equal(app.ixPorts.length, 5);
   assert.deepEqual(app.ixPorts.map(x => x.city), ['site100', 'site101', 'site102', 'site103', 'site104']);
   app.tick();
@@ -749,8 +751,91 @@ test('one link per city pair includes both directions, every link kind and const
       a: reverse ? 'n1' : 'origin', b: reverse ? 'origin' : 'n1',
       kind, ready: 999999, sub: false, own: true });
     app.enable();
-    assert.deepEqual(app.fibreOrders.map(x => x.b), ['n2', 'n3']);
+    assert.deepEqual(app.fibreOrders.map(x => x.b), kind === 'df' ? ['n2'] : ['n2', 'n3']);
     assert.equal(app.context.S.links.filter(x =>
       (x.a === 'origin' && x.b === 'n1') || (x.a === 'n1' && x.b === 'origin')).length, 1);
   }
+});
+
+
+test('startup scans existing PoPs before automation is enabled, without spending', () => {
+  const app = fibreSetup({ owned: ['origin'] });
+  assert.match(app.control('link-status').textContent, /1 of 1 owned PoPs need links/);
+  assert.equal(app.fibreOrders.length, 0);
+  assert.equal(app.purchases.length, 0);
+});
+
+test('enabling automation repairs existing PoPs before expansion and IX purchases', () => {
+  const app = fibreSetup({ owned: ['origin'], ix: true });
+  const sequence = [];
+  const order = app.context.ACT.orderDf, expand = app.context.ACT.buildPop, ix = app.context.ACT.foundIx;
+  app.context.ACT.orderDf = () => { sequence.push('link'); order(); };
+  app.context.ACT.buildPop = args => { sequence.push('expand'); expand(args); };
+  app.context.ACT.foundIx = args => { sequence.push('ix'); ix(args); };
+  app.enable();
+  assert.deepEqual(sequence.slice(0, 2), ['link', 'link']);
+  assert.deepEqual(app.fibreOrders.slice(0, 2).map(x => x.a), ['origin', 'origin']);
+});
+
+test('existing-city link scan works with no unowned expansion cities and caps orders per tick', () => {
+  const app = fibreSetup({ owned: ['origin', 'n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7'] });
+  app.enable();
+  assert.equal(app.fibreOrders.length, 5);
+  assert.equal(app.purchases.length, 0);
+  const first = app.fibreOrders.length;
+  app.tick();
+  assert.ok(app.fibreOrders.length <= first + 5);
+  assert.equal(app.purchases.length, 0);
+  const pairs = app.context.S.links.map(l => [l.a, l.b].sort().join('|'));
+  assert.equal(new Set(pairs).size, pairs.length);
+});
+
+test('existing and under-construction links count toward the two distinct land neighbours', () => {
+  const app = fibreSetup({ owned: ['origin', 'n1'] });
+  app.context.S.links.push({ id: 'old', a: 'n1', b: 'origin', kind: 'df', sub: false, ready: 999999 });
+  app.context.S.links.push({ id: 'parallel-old', a: 'origin', b: 'n1', kind: 'df', sub: false });
+  app.enable();
+  assert.deepEqual(app.fibreOrders.filter(x => x.a === 'origin').map(x => x.b), ['n2']);
+});
+
+test('a site already having two land neighbours receives no extra outgoing link orders', () => {
+  const app = fibreSetup({ owned: ['origin', 'n1', 'n2'] });
+  app.context.S.links.push({ id: 'one', a: 'origin', b: 'n1', kind: 'df', sub: false });
+  app.context.S.links.push({ id: 'two', a: 'n2', b: 'origin', kind: 'df', sub: false });
+  app.enable();
+  assert.equal(app.fibreOrders.filter(x => x.a === 'origin').length, 0);
+});
+
+test('existing-city scan retries missing links when money becomes available', () => {
+  const owned = ['origin', 'n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7'];
+  const app = fibreSetup({ cash: 50000, owned });
+  app.enable();
+  assert.equal(app.fibreOrders.length, 0);
+  app.context.S.cash = 1e7;
+  app.tick();
+  assert.equal(app.fibreOrders.length, 5);
+});
+
+test('existing-city scan honours profitability, manual work and master disable', () => {
+  const app = fibreSetup({ owned: ['origin'], saved: { profitableOnly: true } });
+  app.context.R.revMo = 0;
+  app.enable();
+  assert.equal(app.fibreOrders.length, 0);
+  app.context.R.revMo = 20000;
+  app.context.UI.pending = { a: 'manual', b: 'work' };
+  app.tick();
+  assert.equal(app.fibreOrders.length, 0);
+  app.context.UI.pending = null;
+  app.control('auto-buy').checked = false;
+  app.tick();
+  assert.equal(app.fibreOrders.length, 0);
+});
+
+test('existing-city scan errors disable automation before IX or expansion spending', () => {
+  const app = fibreSetup({ owned: ['origin'], ix: true });
+  app.context.ACT.orderDf = () => {};
+  app.enable();
+  assert.equal(app.control('auto-buy').checked, false);
+  assert.equal(app.purchases.length, 0);
+  assert.equal(app.exchanges.length, 0);
 });

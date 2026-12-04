@@ -58,7 +58,18 @@ its standard router configuration and normal save behavior.
   digging, line system, amplifiers and any destination PoP/standard routers.
   Cash and profit are rechecked for each order. Construction takes the game's
   normal lead time; optical channels are not installed automatically, so these
-  routes still need lighting before carrying traffic. Skipped routes are not retried.
+  routes still need lighting before carrying traffic.
+- The **first startup check** scans existing owned PoPs for missing land links.
+  With automation off it only reports gaps. Enabling automation repairs existing
+  sites before new expansion or IX spending, and repeats the scan each second.
+  A site needs at least two distinct land-fibre neighbours; links in either
+  direction and links under construction count. Parallel links to one city count
+  as one neighbour. The same five-nearest shortlist and duplicate checks apply.
+  Unaffordable or blocked routes are revisited on later passes.
+- Existing-site repair runs in bounded batches of up to five link orders and
+  twenty underlinked site checks per tick. A scan continues across ticks before
+  expansion and IX spending resume. Newly created endpoints join later scans,
+  so a timer tick never recursively expands the whole network.
 - While automation is enabled, IX maintenance scans owned PoPs each second and
   makes up to **five IX purchases per tick**, skipping completed or blocked sites
   immediately. A rotating cursor continues through the network across batches.
