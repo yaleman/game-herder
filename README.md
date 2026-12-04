@@ -4,7 +4,7 @@ Local Tampermonkey userscripts for browser games. Each script is installed separ
 
 | Game | Userscript | What it does |
 | --- | --- | --- |
-| [Series of Tubes](https://seriesoftub.es/) | [series-of-tubes.user.js](series-of-tubes.user.js) | Read cash, check PoP ownership, and quote a new PoP by city. |
+| [Series of Tubes](https://seriesoftub.es/) | [series-of-tubes.user.js](series-of-tubes.user.js) | Read cash, quote PoPs, and optionally buy new PoPs while keeping a cash reserve. |
 
 ## Series of Tubes
 
@@ -18,5 +18,27 @@ The quote is the up-front amount shown by the game for a normal build, including
 configured standard routers. It doesn't include the monthly bill or a prerequisite
 licence. Puzzle/Architect budgets use different pricing, so only cash and ownership
 are shown there. The script reads the published game's live page bindings (checked
-against 5.10.1); it cannot quote if a later version removes them. It does not
-click game controls, send requests, buy anything, or write game saves.
+against 5.10.1); it cannot quote if a later version removes them. It uses the game's normal build action when you enable automatic purchases, including
+its standard router configuration and normal save behavior.
+
+### Automatic PoP purchases
+
+- **Minimum cash to keep** selects the reserve left after automated spending:
+  $50k (default), $500k, $5m, $50m, $500m, $1b, or $5b.
+- **Buy PoPs in** selects one continent or **Any continent**.
+- Check **Automatically buy the next PoP** to enable purchases; uncheck it to stop.
+  It starts off on each page load and turns off when a different network is loaded.
+- Every second, Herder considers the first eligible unowned city in the game's
+  default **Room to grow** order: most potential eyeballs, then city name.
+  It waits until that city's full startup cost plus your reserve is available,
+  rather than buying a cheaper city further down the list. At most one PoP is
+  bought per check, even with the panel collapsed.
+- Off-map cities and cities requiring a China licence you don't own are skipped.
+  Herder buys only the PoP and configured standard routers. Broadband, links,
+  transit, and licences still need to be arranged separately.
+
+Reserve and continent preferences are saved in browser local storage. A purchase
+or quote failure stops auto-buy; review the game before enabling it again.
+Puzzle and Architect modes are excluded.
+
+Run the simulated game and UI checks with `node --test tests/series-of-tubes.test.js`.
