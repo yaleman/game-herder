@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.2.0
+// @version      0.2.3
 // @description  Check cash and PoPs, and optionally buy PoPs while keeping a cash reserve.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
@@ -82,9 +82,10 @@
   const continents = [['', 'Any continent'], ['AF', 'Africa'], ['AS', 'Asia'],
     ['EU', 'Europe'], ['NA', 'North America'], ['OC', 'Oceania'], ['SA', 'South America']];
   const settingsKey = 'game-herder-tubes-settings';
-  let settings = { reserve: 50e3, continent: '' };
+  let settings = { reserve: 50e3, continent: '', profitableOnly: false };
   try {
     const saved = JSON.parse(localStorage.getItem(settingsKey));
+    if (typeof saved?.profitableOnly === 'boolean') settings.profitableOnly = saved.profitableOnly;
     if (reserves.some(([value]) => value === saved?.reserve)) settings.reserve = saved.reserve;
     if (continents.some(([value]) => value === saved?.continent)) settings.continent = saved.continent;
   } catch (_) { /* Storage may be unavailable; defaults still work. */ }
@@ -102,7 +103,8 @@
     }
     if (typeof cityOn !== 'function' || typeof eyeP !== 'function' ||
         typeof newPopCost !== 'function' || typeof ACT === 'undefined' ||
-        typeof ACT.buildPop !== 'function' || typeof cnCity !== 'function' ||
+        typeof ACT.buildPop !== 'function' || typeof opsQuiet !== 'function' ||
+        typeof after !== 'function' || typeof cnCity !== 'function' ||
         typeof cnOk !== 'function') {
       return { message: 'Automatic purchases unavailable in this game version.' };
     }
@@ -122,11 +124,71 @@
     return { city, cost };
   }
 
-  // All automated spending goes through this reserve check immediately before acting.
+  function isProfitable() {
+    return typeof R !== 'undefined' && R && Number.isFinite(R.revMo) &&
+      Number.isFinite(R.costMo) && R.revMo > R.costMo;
+  }
+
+  // All automated spending checks the reserve and profitability immediately before acting.
   function canSpendAutomatically(cost) {
     const game = currentGame();
     return !game.error && Number.isFinite(cost) && cost >= 0 &&
-      game.cash - cost >= settings.reserve;
+      game.cash - cost >= settings.reserve && (!settings.profitableOnly || isProfitable());
+  }
+
+  function performAutomaticAction(action) {
+    // The game's operations helper suppresses action-time renders and restores
+    // selection, confirmation and tab before the normal refresh/save runs.
+    // In particular buildPop otherwise changes UI.tab to "cust".
+    try {
+      return opsQuiet(action);
+    } finally {
+      after();
+    }
+  }
+
+  function installUpgrade(city, name, cost, action, installed) {
+    if (installed()) return `${name} already installed.`;
+    if (typeof action !== 'function' || !Number.isFinite(cost) || cost < 0) {
+      return `${name} unavailable in this game version.`;
+    }
+    if (!canSpendAutomatically(cost)) {
+      return `${name} skipped to preserve the cash reserve or profitability requirement.`;
+    }
+    performAutomaticAction(() => action({ city }));
+    if (!installed() || S.cash < settings.reserve) {
+      throw new Error(`${name} did not complete as quoted.`);
+    }
+    return `${name} installed for ${money.format(cost)}.`;
+  }
+
+  function addResilience(city) {
+    const generator = installUpgrade(city, 'Generator',
+      typeof GEN_COST === 'undefined' ? undefined : GEN_COST,
+      ACT.addGen, () => Boolean(S.pops[city]?.gen));
+    const metro = installUpgrade(city, 'Second metro site',
+      typeof SITE2_COST === 'undefined' ? undefined : SITE2_COST,
+      ACT.addSite, () => Boolean(S.pops[city]?.site2));
+    return `${generator} ${metro}`;
+  }
+
+  function foundExchange(city) {
+    if (typeof foundIxWhy !== 'function' || typeof MYIX_COST === 'undefined' ||
+        typeof ACT.foundIx !== 'function' || !S.myIx) {
+      return 'IX creation unavailable in this game version.';
+    }
+    // Use the game's eligibility check: no existing exchange, own PoP, outside China.
+    if (foundIxWhy(city)) return 'An IX cannot be founded at this site.';
+    if (!Number.isFinite(MYIX_COST) || MYIX_COST < 0) return 'IX startup quote unavailable.';
+    // The PoP action refreshes financials; check profitability and cash again for the IX.
+    if (!canSpendAutomatically(MYIX_COST)) {
+      return 'IX skipped to preserve the cash reserve or profitability requirement.';
+    }
+    performAutomaticAction(() => ACT.foundIx({ city }));
+    if (!Object.hasOwn(S.myIx, city) || S.cash < settings.reserve) {
+      throw new Error('IX creation did not complete as quoted.');
+    }
+    return `Founded an IX for ${money.format(MYIX_COST)}.`;
   }
 
   function checkAutomation() {
@@ -147,20 +209,26 @@
       const description = `${label(next.city)} — ${money.format(next.cost)} upfront`;
       automationStatus.textContent = `Next: ${description}. Keep ${money.format(settings.reserve)}.`;
       if (!autoBuy.checked) return;
+      if (settings.profitableOnly && !isProfitable()) {
+        automationStatus.textContent = `Waiting for positive monthly profit (revenue minus costs): ${description}.`;
+        return;
+      }
       if (!canSpendAutomatically(next.cost)) {
         automationStatus.textContent = `Waiting for ${money.format(next.cost + settings.reserve)}: ${description}.`;
         return;
       }
       // The normal game action applies standard routers, refreshes the game and saves.
-      ACT.buildPop({ city: next.city.id });
+      performAutomaticAction(() => ACT.buildPop({ city: next.city.id }));
       if (!Object.hasOwn(S.pops, next.city.id) || S.cash < settings.reserve) {
         throw new Error('Purchase did not complete as quoted.');
       }
-      automationStatus.textContent = `Bought ${description}. Cash: ${money.format(S.cash)}.`;
+      const resilienceMessage = addResilience(next.city.id);
+      const exchangeMessage = foundExchange(next.city.id);
+      automationStatus.textContent = `Bought ${description}. ${resilienceMessage} ${exchangeMessage} Cash: ${money.format(S.cash)}.`;
       redraw();
     } catch (_) {
       autoBuy.checked = false;
-      automationError = 'Auto-buy stopped: game purchase or quote failed. Review the game before enabling again.';
+      automationError = 'Auto-buy stopped: PoP, upgrade or IX purchase/quote failed. Review the game before enabling again.';
       automationStatus.textContent = automationError;
     }
   }
@@ -218,11 +286,22 @@
     option.value = value;
   }
   continentSelect.value = settings.continent;
+  const profitRow = add(content, 'p');
+  const profitLabel = add(profitRow, 'label');
+  const profitableOnly = add(profitLabel, 'input');
+  profitableOnly.type = 'checkbox';
+  profitableOnly.id = rootId + '-profitable-only';
+  profitableOnly.checked = settings.profitableOnly;
+  profitLabel.append(document.createTextNode(' Only take actions when the company is profitable'));
+  profitableOnly.addEventListener('change', () => {
+    settings.profitableOnly = profitableOnly.checked;
+    saveSettings();
+  });
   const autoLabel = add(content, 'label');
   const autoBuy = add(autoLabel, 'input');
   autoBuy.type = 'checkbox';
   autoBuy.id = rootId + '-auto-buy';
-  autoLabel.append(document.createTextNode(' Automatically buy the next PoP'));
+  autoLabel.append(document.createTextNode(' Automatically buy and equip the next PoP'));
   const automationStatus = add(content, 'p');
   automationStatus.id = rootId + '-automation';
   automationStatus.setAttribute('aria-live', 'polite');
@@ -264,7 +343,7 @@
 
   // Keep the game's document-level keyboard shortcuts out of this input.
   for (const type of ['keydown', 'keyup', 'keypress']) {
-    for (const control of [input, reserveSelect, continentSelect, autoBuy]) {
+    for (const control of [input, reserveSelect, continentSelect, profitableOnly, autoBuy]) {
       control.addEventListener(type, event => event.stopPropagation());
     }
   }
