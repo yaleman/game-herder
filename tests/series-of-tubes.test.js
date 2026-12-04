@@ -6,7 +6,7 @@ const path = require('node:path');
 
 const script = fs.readFileSync(path.join(__dirname, '../series-of-tubes.user.js'), 'utf8');
 
-function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, ix = false, resilience = false, fibre = false, maintenance = false, owned = [] } = {}) {
+function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, ix = false, resilience = false, fibre = false, maintenance = false, owned = [], transit = [] } = {}) {
   const elements = new Map();
   class Element {
     constructor(tag) {
@@ -42,6 +42,7 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
     },
     localStorage: { getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, value) },
     setInterval: callback => { tick = callback; },
+    confirm: () => false,
     UI: { sel: { type: 'city', id: 'small' }, tab: 'infra', confirm: 'keep-this' },
     after: () => { renderedViews.push({ ...context.UI }); },
     opsQuiet: action => {
@@ -54,7 +55,7 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
         context.after = originalAfter;
       }
     },
-    S: { cash, mode, pops: {}, myIx: {}, ixp: {}, links: [], ixn: {}, day: 100 },
+    S: { cash, mode, pops: {}, myIx: {}, ixp: {}, links: [], ixn: {}, day: 100, transit },
     R: { revMo: 20000, costMo: 10000 },
     CITIES: cities || [
       { id: 'small', name: 'Small', reg: 'EU', P: 20, cost: 10000 },
@@ -165,6 +166,12 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
       context.ACT.buyIx(q);
     };
   }
+  context.ACT.cancelTransit = ({ id, ok }) => {
+    assert.equal(ok, true);
+    context.S.transit = context.S.transit.filter(connection => connection.id !== id);
+    context.UI.confirm = null;
+    context.after();
+  };
   for (const id of owned) context.S.pops[id] = {};
   vm.runInContext(script, context);
   const control = suffix => elements.get(`game-herder-tubes-${suffix}`);
@@ -838,4 +845,101 @@ test('existing-city scan errors disable automation before IX or expansion spendi
   assert.equal(app.control('auto-buy').checked, false);
   assert.equal(app.purchases.length, 0);
   assert.equal(app.exchanges.length, 0);
+});
+
+
+test('bulk transit cancellation requires explicit confirmation and includes the count and consequence', () => {
+  const app = setup({ transit: [{ id: 'one' }, { id: 'two' }] });
+  let prompts = 0;
+  app.context.confirm = message => {
+    prompts++;
+    assert.match(message, /Cancel all 2 transit connections/);
+    assert.match(message, /disconnect your network/);
+    return false;
+  };
+  app.control('cancel-transit').listeners.click();
+  assert.equal(prompts, 1);
+  assert.equal(app.context.S.transit.length, 2);
+  assert.equal(app.renderedViews.length, 0);
+  assert.match(app.control('transit-status').textContent, /dismissed/);
+});
+
+test('confirmed cancellation removes every transit, preserves other network state and refreshes once', () => {
+  const app = setup({ transit: [
+    { id: 'one', city: 'a', n: 3 }, { id: 'two', city: 'b' }, { id: 'three', city: 'a' },
+  ] });
+  app.context.S.links.push({ id: 'fibre', a: 'a', b: 'b' });
+  app.context.S.ixp.a = 2;
+  const view = { ...app.context.UI };
+  app.context.confirm = () => true;
+  app.control('cancel-transit').listeners.click();
+  assert.equal(app.context.S.transit.length, 0);
+  assert.equal(app.context.S.links.length, 1);
+  assert.equal(app.context.S.ixp.a, 2);
+  assert.equal(app.context.S.cash, 150000);
+  assert.deepEqual(app.context.UI, view);
+  assert.equal(app.renderedViews.length, 1);
+  assert.equal(app.control('cancel-transit').disabled, true);
+  assert.match(app.control('transit-status').textContent, /Cancelled all 3 transit connections/);
+});
+
+test('empty transit list disables the bulk button and never prompts', () => {
+  const app = setup();
+  app.context.confirm = () => { throw new Error('Unexpected prompt'); };
+  assert.equal(app.control('cancel-transit').disabled, true);
+  app.control('cancel-transit').listeners.click();
+  assert.match(app.control('transit-status').textContent, /No transit connections/);
+});
+
+test('transit control availability tracks newly added connections and missing game support', () => {
+  const app = setup();
+  app.context.S.transit.push({ id: 'new' });
+  app.tick();
+  assert.equal(app.control('cancel-transit').disabled, false);
+  delete app.context.ACT.cancelTransit;
+  app.tick();
+  assert.equal(app.control('cancel-transit').disabled, true);
+  app.control('cancel-transit').listeners.click();
+  assert.match(app.control('transit-status').textContent, /unavailable/);
+  assert.equal(app.context.S.transit.length, 1);
+});
+
+test('confirmation cannot carry over to a different network or changed transit list', () => {
+  for (const change of [
+    app => { app.context.S = { ...app.context.S }; },
+    app => { app.context.S.transit.push({ id: 'added' }); },
+    app => { app.context.S.transit[0] = { id: 'replacement' }; },
+  ]) {
+    const app = setup({ transit: [{ id: 'one' }] });
+    app.context.confirm = () => { change(app); return true; };
+    app.control('cancel-transit').listeners.click();
+    assert.ok(app.context.S.transit.length > 0);
+    assert.equal(app.renderedViews.length, 0);
+    assert.match(app.control('transit-status').textContent, /confirm again/);
+  }
+});
+
+test('partial cancellation stops at a rejected action and reports the completed count', () => {
+  const app = setup({ transit: [{ id: 'one' }, { id: 'two' }, { id: 'three' }] });
+  const cancel = app.context.ACT.cancelTransit;
+  const calls = [];
+  app.context.ACT.cancelTransit = args => {
+    calls.push(args.id);
+    if (args.id !== 'two') cancel(args);
+  };
+  app.context.confirm = () => true;
+  app.control('cancel-transit').listeners.click();
+  assert.deepEqual(calls, ['one', 'two']);
+  assert.equal(app.context.S.transit.length, 2);
+  assert.equal(app.renderedViews.length, 1);
+  assert.match(app.control('transit-status').textContent, /Cancelled 1 of 3/);
+});
+
+test('manual bulk cancellation works with automation off, losses and no spare cash', () => {
+  const app = setup({ cash: 0, transit: [{ id: 'one' }], saved: { profitableOnly: true } });
+  app.context.R.revMo = 0;
+  app.context.confirm = () => true;
+  assert.equal(app.control('auto-buy').checked, false);
+  app.control('cancel-transit').listeners.click();
+  assert.equal(app.context.S.transit.length, 0);
 });

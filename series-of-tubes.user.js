@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.2.6
+// @version      0.2.7
 // @description  Check cash and PoPs, and optionally buy PoPs while keeping a cash reserve.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
@@ -343,6 +343,7 @@
   }
 
   function runAutomationCycle() {
+    updateTransitControls();
     if (autoBuy.checked && (typeof S === 'undefined' || S !== automatedGame)) {
       autoBuy.checked = false;
       automatedGame = undefined;
@@ -497,6 +498,58 @@
     }
   }
 
+  function canCancelTransit() {
+    return typeof S !== 'undefined' && S && Array.isArray(S.transit) &&
+      typeof ACT !== 'undefined' && typeof ACT.cancelTransit === 'function' &&
+      typeof opsQuiet === 'function' && typeof after === 'function' && typeof confirm === 'function';
+  }
+
+  function updateTransitControls() {
+    cancelTransit.disabled = !canCancelTransit() || S.transit.length === 0;
+  }
+
+  function cancelAllTransit() {
+    if (!canCancelTransit()) {
+      transitStatus.textContent = 'Transit cancellation is unavailable in this game version.';
+      return;
+    }
+    const game = S;
+    const connections = S.transit.slice();
+    if (!connections.length) { transitStatus.textContent = 'No transit connections to cancel.'; return; }
+    const count = connections.length;
+    const noun = count === 1 ? 'connection' : 'connections';
+    if (!confirm(`Cancel all ${count} transit ${noun}? This may disconnect your network or reduce Internet reach. Continue?`)) {
+      transitStatus.textContent = 'Transit cancellation dismissed. No connections cancelled.';
+      return;
+    }
+    // Confirmation applies to the reviewed network and connection list only.
+    if (S !== game || !Array.isArray(S.transit) || S.transit.length !== count ||
+        !S.transit.every((connection, i) => connection === connections[i])) {
+      transitStatus.textContent = 'The network or transit list changed. Review it and confirm again.';
+      updateTransitControls();
+      return;
+    }
+    let cancelled = 0;
+    try {
+      performAutomaticAction(() => {
+        for (const connection of connections) {
+          // Herder has already asked for explicit confirmation; preserve native cancellation behavior.
+          ACT.cancelTransit({ id: connection.id, ok: true });
+          if (S !== game || S.transit.some(item => item.id === connection.id)) {
+            throw new Error('The game did not cancel this transit connection.');
+          }
+          cancelled++;
+        }
+      });
+      transitStatus.textContent = `Cancelled all ${count} transit ${noun}.`;
+    } catch (_) {
+      transitStatus.textContent = `Cancelled ${cancelled} of ${count} transit ${noun}. Cancellation stopped or the game refresh failed; review the game before trying again.`;
+    } finally {
+      updateTransitControls();
+      redraw();
+    }
+  }
+
   const add = (parent, tag, text) => {
     const el = document.createElement(tag);
     if (text) el.textContent = text;
@@ -531,6 +584,15 @@
   const result = add(content, 'p');
   result.id = rootId + '-result';
   result.setAttribute('aria-live', 'polite');
+
+  const transitRow = add(content, 'p');
+  const cancelTransit = add(transitRow, 'button', 'Cancel all transit connections…');
+  cancelTransit.id = rootId + '-cancel-transit';
+  cancelTransit.type = 'button';
+  cancelTransit.addEventListener('click', cancelAllTransit);
+  const transitStatus = add(content, 'p');
+  transitStatus.id = rootId + '-transit-status';
+  transitStatus.setAttribute('aria-live', 'polite');
 
   const reserveRow = add(content, 'p');
   const reserveLabel = add(reserveRow, 'label', 'Minimum cash to keep ');
@@ -595,6 +657,7 @@
 
   let catalogue;
   function redraw() {
+    updateTransitControls();
     const game = currentGame();
     const cash = game.error ? 'Cash: unavailable' : `Cash: ${money.format(game.cash)}`;
     if (cash !== balance.textContent) balance.textContent = cash;
@@ -614,7 +677,7 @@
 
   // Keep the game's document-level keyboard shortcuts out of this input.
   for (const type of ['keydown', 'keyup', 'keypress']) {
-    for (const control of [input, reserveSelect, continentSelect, profitableOnly, autoBuy]) {
+    for (const control of [input, reserveSelect, continentSelect, profitableOnly, autoBuy, cancelTransit]) {
       control.addEventListener(type, event => event.stopPropagation());
     }
   }

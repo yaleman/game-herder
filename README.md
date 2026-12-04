@@ -89,3 +89,15 @@ then refresh and save after the view is restored. Automation waits while a game
 dialog or manual link build is open.
 
 Run the simulated game and UI checks with `node --test tests/series-of-tubes.test.js`.
+
+
+### Cancel all transit
+
+**Cancel all transit connections…** asks for explicit confirmation showing the
+number of transit connections and warning that Internet reach may be lost. Cancel
+the prompt to leave them unchanged. Confirming uses the game's normal transit
+cancellation action for each connection, preserving your selected site and tab,
+then refreshes and saves once. This manual button works with automation off and
+is disabled when there are no transit connections or the game API is unavailable.
+It does not cancel IX ports, PNIs, or fibre links. If a cancellation fails, the
+batch stops and reports how many completed; review the game before retrying.
