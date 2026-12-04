@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.2.3
+// @version      0.2.4
 // @description  Check cash and PoPs, and optionally buy PoPs while keeping a cash reserve.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
@@ -80,11 +80,12 @@
   const reserves = [[50e3, '$50k'], [500e3, '$500k'], [5e6, '$5m'],
     [50e6, '$50m'], [500e6, '$500m'], [1e9, '$1b'], [5e9, '$5b']];
   const continents = [['', 'Any continent'], ['AF', 'Africa'], ['AS', 'Asia'],
-    ['EU', 'Europe'], ['NA', 'North America'], ['OC', 'Oceania'], ['SA', 'South America']];
+    ['EU', 'Europe'], ['AM', 'North America'], ['OC', 'Oceania'], ['SA', 'South America']];
   const settingsKey = 'game-herder-tubes-settings';
   let settings = { reserve: 50e3, continent: '', profitableOnly: false };
   try {
     const saved = JSON.parse(localStorage.getItem(settingsKey));
+    if (saved?.continent === 'NA') saved.continent = 'AM';
     if (typeof saved?.profitableOnly === 'boolean') settings.profitableOnly = saved.profitableOnly;
     if (reserves.some(([value]) => value === saved?.reserve)) settings.reserve = saved.reserve;
     if (continents.some(([value]) => value === saved?.continent)) settings.continent = saved.continent;
@@ -148,6 +149,7 @@
   }
 
   function installUpgrade(city, name, cost, action, installed) {
+    if (gameDialogOpen()) return `${name} deferred while a game dialog is open.`;
     if (installed()) return `${name} already installed.`;
     if (typeof action !== 'function' || !Number.isFinite(cost) || cost < 0) {
       return `${name} unavailable in this game version.`;
@@ -173,6 +175,7 @@
   }
 
   function foundExchange(city) {
+    if (gameDialogOpen()) return 'IX deferred while a game dialog is open.';
     if (typeof foundIxWhy !== 'function' || typeof MYIX_COST === 'undefined' ||
         typeof ACT.foundIx !== 'function' || !S.myIx) {
       return 'IX creation unavailable in this game version.';
@@ -189,6 +192,170 @@
       throw new Error('IX creation did not complete as quoted.');
     }
     return `Founded an IX for ${money.format(MYIX_COST)}.`;
+  }
+
+  function gameDialogOpen() {
+    const modal = document.getElementById('modal');
+    return Boolean((modal && !modal.hidden) || (typeof UI !== 'undefined' && UI.pending));
+  }
+
+  function withBuildSettings(action) {
+    const previous = {};
+    for (const key of ['pending', 'lmode', 'dfSrc', 'dfSys', 'modalFrom']) {
+      previous[key] = { present: Object.hasOwn(UI, key), value: UI[key] };
+    }
+    try { return action(); }
+    finally {
+      for (const [key, saved] of Object.entries(previous)) {
+        if (saved.present) UI[key] = saved.value;
+        else delete UI[key];
+      }
+    }
+  }
+
+  function connectNearby(city) {
+    if (typeof UI === 'undefined' || typeof kmBetween !== 'function' ||
+        typeof isSub !== 'function' || typeof dfAllowed !== 'function' ||
+        typeof glassLvl !== 'function' || typeof DF_SYS === 'undefined' ||
+        typeof techOk !== 'function' || typeof digCost !== 'function' ||
+        typeof sysCost !== 'function' || typeof ampCount !== 'function' ||
+        typeof AMP_COST === 'undefined' || typeof ACT.orderDf !== 'function' ||
+        !Array.isArray(S.links)) return 'Land fibre building unavailable in this game version.';
+    if (glassLvl() < 2) return 'Land fibre building is not unlocked yet.';
+    const systems = Object.entries(DF_SYS).filter(([id, system]) =>
+      Number.isFinite(system.max) && techOk('sys', id, system.lvl))
+      .sort((a, b) => b[1].max - a[1].max || b[1].lvl - a[1].lvl);
+    if (!systems.length) return 'No line system is unlocked.';
+    const [system, specification] = systems[0];
+    // Shortlist first; never reach beyond the five closest buildable cities.
+    const nearby = CITIES.filter(c => c.id !== city && cityOn(c.id) &&
+      (!cnCity(c.id) || cnOk())).map(c => ({ city: c, km: kmBetween(city, c.id) }));
+    if (nearby.some(c => !Number.isFinite(c.km) || c.km < 0)) {
+      return 'Nearby city distances unavailable.';
+    }
+    nearby.sort((a, b) => a.km - b.km || a.city.name.localeCompare(b.city.name));
+    const built = [];
+    for (const candidate of nearby.slice(0, 5)) {
+      if (built.length >= 2 || gameDialogOpen()) break;
+      const destination = candidate.city.id;
+      if (isSub(city, destination) || !dfAllowed(city, destination) ||
+          S.links.some(link => (link.a === city && link.b === destination) ||
+            (link.b === city && link.a === destination))) continue;
+      // The native action also creates the destination PoP and applies standard routers.
+      const remote = !Object.hasOwn(S.pops, destination);
+      const components = [digCost(candidate.km), sysCost(system),
+        ampCount(candidate.km) * AMP_COST, remote ? newPopCost(destination) : 0];
+      if (components.some(cost => !Number.isFinite(cost) || cost < 0)) continue;
+      const cost = components.reduce((total, value) => total + value, 0);
+      if (!canSpendAutomatically(cost)) continue;
+      const existing = new Set(S.links.map(link => link.id));
+      performAutomaticAction(() => withBuildSettings(() => {
+        UI.pending = { a: city, b: destination };
+        UI.lmode = 'df';
+        UI.dfSrc = 'build';
+        UI.dfSys = system;
+        ACT.orderDf();
+      }));
+      const link = S.links.find(l => !existing.has(l.id) && l.a === city && l.b === destination);
+      if (!link || link.kind !== 'df' || !link.own || link.sub || link.sys !== system ||
+          !Object.hasOwn(S.pops, destination) || S.cash < settings.reserve) {
+        throw new Error('Land fibre build did not complete as quoted.');
+      }
+      built.push(candidate.city.name);
+      // Equip newly created endpoints, without recursively building more links.
+      if (remote) {
+        addResilience(destination);
+        foundExchange(destination);
+      }
+    }
+    return built.length ? `Ordered land fibre to ${built.join(', ')} using ${specification.n}.` :
+      'No affordable new land links among the five closest cities.';
+  }
+
+  let exchangeCursor = 0;
+  function checkExchangeMaintenance() {
+    if (!autoBuy.checked || typeof S === 'undefined' || S !== automatedGame ||
+        gameDialogOpen() || currentGame().error || S.mode === 'puzzle' ||
+        (typeof pzOn === 'function' && pzOn())) return;
+    try {
+      const cities = CITIES.filter(c => Object.hasOwn(S.pops, c.id));
+      if (!cities.length) return;
+      // One owned city each second; every PoP is revisited as the cursor wraps.
+      exchangeCursor %= cities.length;
+      const city = cities[exchangeCursor++];
+      if (S.myIx?.[city.id]) {
+        exchangeStatus.textContent = `${label(city)}: own IX already started.`;
+        return;
+      }
+      if (typeof foundIxWhy !== 'function') return;
+      if (!foundIxWhy(city.id)) {
+        exchangeStatus.textContent = `${label(city)}: ${foundExchange(city.id)}`;
+        return;
+      }
+      if (typeof PORT === 'undefined' ||
+          typeof portOk !== 'function' || typeof ixPortMo !== 'function' ||
+          typeof portsUsed !== 'function' || typeof portsMax !== 'function' ||
+          typeof PORT_SLOT !== 'function' || typeof isDk !== 'function' ||
+          typeof ACT.buyIx !== 'function' || !S.ixp ||
+          (typeof modeOn === 'function' && modeOn('outcast'))) return;
+      const tier = PORT.map((port, index) => ({ port, index }))
+        .filter(({ port, index }) => Number.isFinite(port.g) && port.g > 0 && portOk(city.id, index))
+        .sort((a, b) => b.port.g - a.port.g)[0]?.index;
+      if (tier === undefined) return;
+      // Only the city's main local Internet exchange, never the extra exchanges.
+      if (!city.ix) {
+        exchangeStatus.textContent = `${label(city)}: no main local Internet IX is available.`;
+        return;
+      }
+      const exchanges = [city.id];
+      if (exchanges.some(id => PORT[S.ixp[id]]?.g >= PORT[tier].g)) {
+        exchangeStatus.textContent = `${label(city)}: IX port already at least ${PORT[tier].n}.`;
+        return;
+      }
+      const candidates = [];
+      for (const id of exchanges) {
+        const had = S.ixp[id] !== undefined;
+        const count = had ? ((S.ixn || {})[id] || 1) : 1;
+        const slots = (PORT_SLOT(tier) - (had ? PORT_SLOT(S.ixp[id]) : 0)) * count;
+        if (!Number.isFinite(slots) || portsUsed(city.id) + slots > portsMax(city.id) + 1e-9) continue;
+        // Negotiated exchanges require their actual quote, never a guessed list price.
+        let quote;
+        let cost;
+        if (!had && isDk(id)) {
+          if (typeof dkState !== 'function' || typeof dkQuoteMult !== 'function' ||
+              typeof ACT.dkAccept !== 'function') continue;
+          const dk = dkState();
+          if (dk.q || dk.stall > S.day) continue;
+          const old = dk.lastQ?.[id];
+          quote = { city: id, tier, m: old && old.until > S.day ? old.m : dkQuoteMult(),
+            h: old && old.until > S.day ? old.h : 0 };
+          dk.lastQ = dk.lastQ || {};
+          dk.lastQ[id] = { m: quote.m, h: quote.h, until: S.day + 90 };
+          const present = Object.hasOwn(dk.m, id), previous = dk.m[id];
+          try { dk.m[id] = quote.m; cost = ixPortMo(id, tier); }
+          finally { if (present) dk.m[id] = previous; else delete dk.m[id]; }
+        } else cost = ixPortMo(id, tier) * count;
+        if (Number.isFinite(cost) && cost >= 0) candidates.push({ id, cost, quote });
+      }
+      candidates.sort((a, b) => a.cost - b.cost || a.id.localeCompare(b.id));
+      const next = candidates[0];
+      if (!next || !canSpendAutomatically(next.cost)) {
+        exchangeStatus.textContent = `${label(city)}: waiting to install a ${PORT[tier].n} IX port.`;
+        return;
+      }
+      performAutomaticAction(() => withBuildSettings(() => {
+        if (next.quote) { dkState().q = next.quote; ACT.dkAccept(); }
+        else ACT.buyIx({ city: next.id, tier });
+      }));
+      if (S.ixp[next.id] !== tier || S.cash < settings.reserve) {
+        throw new Error('IX port purchase did not complete as quoted.');
+      }
+      exchangeStatus.textContent = `${label(city)}: installed a ${PORT[tier].n} IX port.`;
+    } catch (_) {
+      autoBuy.checked = false;
+      automationError = 'Automation stopped: IX maintenance purchase or quote failed. Review the game before enabling again.';
+      exchangeStatus.textContent = automationError;
+    }
   }
 
   function checkAutomation() {
@@ -209,6 +376,10 @@
       const description = `${label(next.city)} — ${money.format(next.cost)} upfront`;
       automationStatus.textContent = `Next: ${description}. Keep ${money.format(settings.reserve)}.`;
       if (!autoBuy.checked) return;
+      if (gameDialogOpen()) {
+        automationStatus.textContent = 'Waiting until the game dialog or manual build is closed.';
+        return;
+      }
       if (settings.profitableOnly && !isProfitable()) {
         automationStatus.textContent = `Waiting for positive monthly profit (revenue minus costs): ${description}.`;
         return;
@@ -224,11 +395,12 @@
       }
       const resilienceMessage = addResilience(next.city.id);
       const exchangeMessage = foundExchange(next.city.id);
-      automationStatus.textContent = `Bought ${description}. ${resilienceMessage} ${exchangeMessage} Cash: ${money.format(S.cash)}.`;
+      const linkMessage = connectNearby(next.city.id);
+      automationStatus.textContent = `Bought ${description}. ${resilienceMessage} ${exchangeMessage} ${linkMessage} Cash: ${money.format(S.cash)}.`;
       redraw();
     } catch (_) {
       autoBuy.checked = false;
-      automationError = 'Auto-buy stopped: PoP, upgrade or IX purchase/quote failed. Review the game before enabling again.';
+      automationError = 'Auto-buy stopped: PoP, upgrade, fibre or IX purchase/quote failed. Review the game before enabling again.';
       automationStatus.textContent = automationError;
     }
   }
@@ -301,10 +473,13 @@
   const autoBuy = add(autoLabel, 'input');
   autoBuy.type = 'checkbox';
   autoBuy.id = rootId + '-auto-buy';
-  autoLabel.append(document.createTextNode(' Automatically buy and equip the next PoP'));
+  autoLabel.append(document.createTextNode(' Automatically buy, connect and maintain PoPs'));
   const automationStatus = add(content, 'p');
   automationStatus.id = rootId + '-automation';
   automationStatus.setAttribute('aria-live', 'polite');
+  const exchangeStatus = add(content, 'p');
+  exchangeStatus.id = rootId + '-ix-status';
+  exchangeStatus.setAttribute('aria-live', 'polite');
   reserveSelect.addEventListener('change', () => {
     const value = Number(reserveSelect.value);
     if (reserves.some(([amount]) => amount === value)) settings.reserve = value;
@@ -353,7 +528,7 @@
   redraw();
   checkAutomation();
   // Independent of panel visibility; at most one PoP per check.
-  setInterval(checkAutomation, 1000);
+  setInterval(() => { checkAutomation(); checkExchangeMaintenance(); }, 1000);
   const gameCash = document.getElementById('hCash');
   if (gameCash) new MutationObserver(() => { if (panel.open) redraw(); })
     .observe(gameCash, { subtree: true, childList: true, characterData: true });

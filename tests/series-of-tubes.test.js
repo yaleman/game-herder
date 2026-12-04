@@ -6,7 +6,7 @@ const path = require('node:path');
 
 const script = fs.readFileSync(path.join(__dirname, '../series-of-tubes.user.js'), 'utf8');
 
-function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, ix = false, resilience = false } = {}) {
+function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, ix = false, resilience = false, fibre = false, maintenance = false } = {}) {
   const elements = new Map();
   class Element {
     constructor(tag) {
@@ -31,6 +31,8 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
   const exchanges = [];
   const upgrades = [];
   const renderedViews = [];
+  const fibreOrders = [];
+  const ixPorts = [];
   let tick;
   const context = vm.createContext({
     document: {
@@ -52,7 +54,7 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
         context.after = originalAfter;
       }
     },
-    S: { cash, mode, pops: {}, myIx: {} },
+    S: { cash, mode, pops: {}, myIx: {}, ixp: {}, links: [], ixn: {}, day: 100 },
     R: { revMo: 20000, costMo: 10000 },
     CITIES: cities || [
       { id: 'small', name: 'Small', reg: 'EU', P: 20, cost: 10000 },
@@ -103,10 +105,70 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
       context.after();
     };
   }
+  if (fibre) {
+    context.DF_SYS = {
+      lite: { n: 'Lite', max: 16, lvl: 2, cost: 25000 },
+      roadm: { n: 'ROADM', max: 64, lvl: 3, cost: 60000 },
+      cl: { n: 'C+L', max: 128, lvl: 6, cost: 140000 },
+    };
+    context.glassLvl = () => 6;
+    context.techOk = (_kind, _id, level) => level <= context.glassLvl();
+    context.kmBetween = (_from, to) => context.CITIES.find(c => c.id === to).distance;
+    context.isSub = (_from, to) => !!context.CITIES.find(c => c.id === to).sea;
+    context.dfAllowed = (_from, to) => !context.CITIES.find(c => c.id === to).blocked;
+    context.digCost = km => 10000 + km * 100;
+    context.sysCost = id => context.DF_SYS[id].cost;
+    context.ampCount = km => Math.floor(km / 100);
+    context.AMP_COST = 8000;
+    context.ACT.orderDf = () => {
+      const { a, b } = context.UI.pending;
+      const km = context.kmBetween(a, b), sys = context.UI.dfSys;
+      fibreOrders.push({ a, b, sys, source: context.UI.dfSrc });
+      const remote = !context.S.pops[b];
+      context.S.cash -= context.digCost(km) + context.sysCost(sys) +
+        context.ampCount(km) * context.AMP_COST + (remote ? context.newPopCost(b) : 0);
+      if (remote) context.S.pops[b] = {};
+      const id = `fibre-${fibreOrders.length}`;
+      context.S.links.push({ id, a, b, kind: 'df', own: true, sub: false, sys });
+      context.UI.pending = null;
+      context.UI.modalFrom = null;
+      context.UI.sel = { type: 'link', id };
+      context.after();
+    };
+  }
+  if (maintenance) {
+    context.PORT = [
+      { g: 10, n: '10G', ix: 400 }, { g: 100, n: '100G', ix: 1500 },
+      { g: 400, n: '400G', ix: 4000 }, { g: 800, n: '800G', ix: 7000 },
+    ];
+    context.portOk = (id, tier) => tier <= (context.CITIES.find(c => c.id === id).maxPort ?? 2);
+    context.PORT_SLOT = i => i === 0 ? 0.25 : 1;
+    context.portsUsed = () => 0;
+    context.portsMax = () => 8;
+    context.isDk = id => !!context.CITIES.find(c => c.id === id)?.dk;
+    context.dkState = () => context.S.dk || (context.S.dk = { m: {}, lastQ: {}, stall: 0, q: null });
+    context.dkQuoteMult = () => 1.5;
+    context.ixPortMo = (id, tier) => context.PORT[tier].ix * (context.S.dk?.m[id] || 1);
+    context.modeOn = () => false;
+    context.ACT.buyIx = ({ city, tier }) => {
+      ixPorts.push({ city, tier });
+      context.S.cash -= context.ixPortMo(city, tier) * (context.S.ixp[city] === undefined ? 1 : context.S.ixn[city] || 1);
+      context.S.ixp[city] = tier;
+      context.after();
+    };
+    context.ACT.dkAccept = () => {
+      const dk = context.dkState(), q = dk.q;
+      dk.m[q.city] = q.m;
+      dk.q = null;
+      context.UI.pending = null;
+      context.UI.modalFrom = null;
+      context.ACT.buyIx(q);
+    };
+  }
   vm.runInContext(script, context);
   const control = suffix => elements.get(`game-herder-tubes-${suffix}`);
   const enable = () => { control('auto-buy').checked = true; control('auto-buy').listeners.change(); };
-  return { context, purchases, exchanges, upgrades, renderedViews, control, enable, tick: () => tick(), storage };
+  return { context, purchases, exchanges, upgrades, renderedViews, fibreOrders, ixPorts, control, enable, tick: () => tick(), storage };
 }
 
 test('reserve choices and default; purchases require opt-in and checkbox stops them', () => {
@@ -396,4 +458,236 @@ test('failed upgrade stops automation before metro and IX', () => {
   assert.equal(app.control('auto-buy').checked, false);
   assert.equal(app.upgrades.length, 0);
   assert.equal(app.exchanges.length, 0);
+});
+
+
+function fibreSetup(options = {}) {
+  return setup({ cash: 1e7, fibre: true, cities: [
+    { id: 'origin', name: 'Origin', P: 1000, reg: 'EU', cost: 100000, distance: 0 },
+    ...Array.from({ length: 7 }, (_, i) => ({ id: `n${i + 1}`, name: `Neighbour ${i + 1}`,
+      P: 10, reg: 'EU', cost: 10000, distance: (i + 1) * 100 })),
+  ], ...options });
+}
+
+test('shortlists five nearby cities and builds only two owned land links with best unlocked system', () => {
+  const app = fibreSetup();
+  app.enable();
+  assert.deepEqual(app.fibreOrders.map(x => x.b), ['n1', 'n2']);
+  assert.equal(app.fibreOrders.every(x => x.sys === 'cl' && x.source === 'build'), true);
+  assert.deepEqual(Object.keys(app.context.S.pops), ['origin', 'n1', 'n2']);
+  assert.equal(app.purchases.length, 1); // No recursive expansion from the new endpoints.
+});
+
+test('filters sea, forbidden and already linked routes within the five-city shortlist', () => {
+  const app = fibreSetup();
+  app.context.CITIES[1].sea = true;
+  app.context.CITIES[2].blocked = true;
+  app.context.S.links.push({ id: 'existing', a: 'n3', b: 'origin', kind: 'wave' });
+  app.enable();
+  assert.deepEqual(app.fibreOrders.map(x => x.b), ['n4', 'n5']);
+});
+
+test('never reaches beyond the five closest candidates when none is eligible', () => {
+  const app = fibreSetup();
+  app.context.CITIES.slice(1, 6).forEach(c => { c.sea = true; });
+  app.enable();
+  assert.equal(app.fibreOrders.length, 0);
+});
+
+test('best line system follows technology unlocks instead of the manual selection', () => {
+  const app = fibreSetup();
+  app.context.glassLvl = () => 3;
+  app.context.UI.dfSys = 'lite';
+  app.enable();
+  assert.equal(app.fibreOrders.every(x => x.sys === 'roadm'), true);
+  assert.equal(app.context.UI.dfSys, 'lite');
+});
+
+test('link quote includes remote PoP, standard routers, digging, line system and amplifiers', () => {
+  const app = fibreSetup({ cash: 338000 }); // Origin 100k, first link 188k, reserve 50k.
+  app.context.CITIES[1].cost = 20000;
+  app.enable();
+  assert.deepEqual(app.fibreOrders.map(x => x.b), ['n1']);
+  assert.equal(app.context.S.cash, 50000);
+});
+
+test('link actions preserve the open site and manual build preferences during renders', () => {
+  const app = fibreSetup();
+  Object.assign(app.context.UI, { lmode: 'wave', dfSys: 'lite', dfSrc: 'lease', modalFrom: 'focus-source' });
+  const original = { ...app.context.UI };
+  app.enable();
+  assert.deepEqual(app.context.UI, original);
+  for (const rendered of app.renderedViews) assert.deepEqual(rendered, original);
+});
+
+test('manual dialog or pending build defers automation', () => {
+  const app = fibreSetup();
+  app.context.UI.pending = { a: 'manual', b: 'build' };
+  app.enable();
+  assert.equal(app.purchases.length, 0);
+  app.context.UI.pending = null;
+  const getElement = app.context.document.getElementById;
+  app.context.document.getElementById = id => id === 'modal' ? { hidden: false } : getElement(id);
+  app.tick();
+  assert.equal(app.purchases.length, 0);
+});
+
+test('failed native fibre action disables further automation and restores preferences', () => {
+  const app = fibreSetup();
+  app.context.ACT.orderDf = () => { app.context.UI.pending = null; };
+  app.enable();
+  assert.equal(app.control('auto-buy').checked, false);
+  assert.equal(app.context.UI.tab, 'infra');
+  assert.equal(Object.hasOwn(app.context.UI, 'pending'), false);
+});
+
+function ixSetup(options = {}) {
+  const app = setup({ cash: 1e6, ix: true, maintenance: true, cities: [
+    { id: 'site', name: 'Site', P: 10, reg: 'EU', cost: 100000, ix: 'Local Internet IX' },
+  ], ...options });
+  for (const c of app.context.CITIES) app.context.S.pops[c.id] = {};
+  return app;
+}
+
+test('maintenance joins the primary local IX at the fastest router-supported single-port tier', () => {
+  const app = ixSetup();
+  app.enable();
+  app.tick();
+  assert.deepEqual(app.ixPorts, [{ city: 'site', tier: 2 }]);
+  app.tick();
+  assert.equal(app.ixPorts.length, 1);
+});
+
+test('a faster extra exchange does not satisfy the main local Internet IX requirement', () => {
+  const app = ixSetup();
+  app.context.S.ixp['site~random'] = 3;
+  app.enable();
+  app.tick();
+  assert.deepEqual(app.ixPorts, [{ city: 'site', tier: 2 }]);
+});
+
+test('maintenance upgrades a slower port, preserving existing LAG count and quoting all members', () => {
+  const app = ixSetup({ cash: 58000 });
+  app.context.S.ixp.site = 0;
+  app.context.S.ixn.site = 2;
+  app.enable();
+  app.tick();
+  assert.equal(app.context.S.cash, 50000);
+  assert.equal(app.context.S.ixn.site, 2);
+  assert.equal(app.context.S.ixp.site, 2);
+});
+
+test('maintenance founds own IX and revisits every owned PoP independently of expansion', () => {
+  const app = ixSetup({ cities: [
+    { id: 'one', name: 'One', cost: 1, P: 1 },
+    { id: 'two', name: 'Two', cost: 1, P: 1 },
+  ] });
+  app.enable();
+  app.tick();
+  app.tick();
+  assert.deepEqual(app.exchanges, ['one', 'two']);
+  app.tick();
+  assert.equal(app.exchanges.length, 2);
+});
+
+test('maintenance obeys reserve, profitability, free ports, master checkbox and save changes', () => {
+  const app = ixSetup({ cash: 53999, saved: { profitableOnly: true } });
+  app.enable();
+  app.tick();
+  assert.equal(app.ixPorts.length, 0);
+  app.context.S.cash = 1e6;
+  app.context.R.revMo = 0;
+  app.tick();
+  assert.equal(app.ixPorts.length, 0);
+  app.context.R.revMo = 20000;
+  app.context.portsUsed = () => 8;
+  app.tick();
+  assert.equal(app.ixPorts.length, 0);
+  app.context.portsUsed = () => 0;
+  app.control('auto-buy').checked = false;
+  app.tick();
+  assert.equal(app.ixPorts.length, 0);
+  app.enable();
+  app.context.S = { ...app.context.S };
+  app.tick();
+  assert.equal(app.ixPorts.length, 0);
+  assert.equal(app.control('auto-buy').checked, false);
+});
+
+test('negotiated local IX uses and accepts its actual quote quietly', () => {
+  const app = ixSetup({ cash: 56000 });
+  app.context.CITIES[0].dk = true;
+  app.context.UI.modalFrom = 'keep-focus';
+  app.enable();
+  app.tick();
+  assert.equal(app.context.S.cash, 50000);
+  assert.equal(app.context.S.dk.m.site, 1.5);
+  assert.equal(app.context.S.dk.q, null);
+  assert.equal(app.context.UI.modalFrom, 'keep-focus');
+});
+
+
+test('fibre rechecks profitability between orders', () => {
+  const app = fibreSetup({ saved: { profitableOnly: true } });
+  const order = app.context.ACT.orderDf;
+  app.context.ACT.orderDf = () => { order(); app.context.R.costMo = 30000; };
+  app.enable();
+  assert.deepEqual(app.fibreOrders.map(x => x.b), ['n1']);
+});
+
+test('off-map and unlicensed cities never enter the nearby shortlist', () => {
+  const app = fibreSetup();
+  app.context.CITIES[1].off = true;
+  app.context.CITIES[2].cn = true;
+  app.enable();
+  assert.deepEqual(app.fibreOrders.map(x => x.b), ['n3', 'n4']);
+});
+
+test('maintenance retries affordable sites later and never downgrades a faster primary port', () => {
+  const app = ixSetup({ cash: 53999 });
+  app.enable();
+  app.tick();
+  assert.equal(app.ixPorts.length, 0);
+  app.context.S.cash = 54000;
+  app.tick();
+  assert.equal(app.ixPorts.length, 1);
+  app.context.S.ixp.site = 3;
+  app.tick();
+  assert.equal(app.context.S.ixp.site, 3);
+  assert.equal(app.ixPorts.length, 1);
+});
+
+test('unaffordable negotiated IX preserves quote without spending or opening a dialog', () => {
+  const app = ixSetup({ cash: 55999 });
+  app.context.CITIES[0].dk = true;
+  app.enable();
+  app.tick();
+  assert.equal(app.ixPorts.length, 0);
+  assert.equal(app.context.S.dk.q, null);
+  assert.equal(app.context.S.dk.m.site, undefined);
+  assert.equal(app.context.S.cash, 55999);
+  app.context.S.cash++;
+  app.tick();
+  assert.equal(app.context.S.cash, 50000);
+});
+
+test('maintenance never uses an extra IX when there is no main local exchange', () => {
+  const app = ixSetup();
+  app.context.CITIES[0].ix = null;
+  app.context.foundIxWhy = () => 'Cannot found here';
+  app.context.S.ixp['site~extra'] = 0;
+  app.enable();
+  app.tick();
+  assert.equal(app.ixPorts.length, 0);
+  assert.match(app.control('ix-status').textContent, /no main local Internet IX/);
+});
+
+test('North America uses the game region code and migrates the previous preference', () => {
+  const app = setup({ saved: { continent: 'NA' }, cash: 1e6, cities: [
+    { id: 'america', name: 'America', P: 100, reg: 'AM', cost: 100000 },
+    { id: 'europe', name: 'Europe', P: 200, reg: 'EU', cost: 100000 },
+  ] });
+  assert.equal(app.control('continent').value, 'AM');
+  app.enable();
+  assert.deepEqual(app.purchases, ['america']);
 });

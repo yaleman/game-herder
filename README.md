@@ -18,7 +18,7 @@ The quote is the up-front amount shown by the game for a normal build, including
 configured standard routers. It doesn't include the monthly bill or a prerequisite
 licence. Puzzle/Architect budgets use different pricing, so only cash and ownership
 are shown there. The script reads the published game's live page bindings (checked
-against 5.10.1); it cannot quote if a later version removes them. It uses the game's normal build action when you enable automatic purchases, including
+against 5.11.0); it cannot quote if a later version removes them. It uses the game's normal build action when you enable automatic purchases, including
 its standard router configuration and normal save behavior.
 
 ### Automatic PoP purchases
@@ -30,25 +30,49 @@ its standard router configuration and normal save behavior.
   losses, or unavailable financial data pause purchases until profit is positive.
   This checkbox defaults to off and its preference is saved.
 - **Buy PoPs in** selects one continent or **Any continent**.
-- Check **Automatically buy and equip the next PoP** to enable purchases; uncheck it to stop.
+- Check **Automatically buy, connect and maintain PoPs** to enable purchases; uncheck it to stop.
   It starts off on each page load and turns off when a different network is loaded.
 - Every second, Herder considers the first eligible unowned city in the game's
   default **Room to grow** order: most potential eyeballs, then city name.
   It waits until that city's full startup cost plus your reserve is available,
   rather than buying a cheaper city further down the list. At most one PoP is
-  bought per check, even with the panel collapsed.
+  selected by this ranking per check, even with the panel collapsed. Fibre builds
+  may create up to two additional destination PoPs.
 - Off-map cities and cities requiring a China licence you don't own are skipped.
   After buying a PoP and its configured standard routers, Herder attempts a
   generator, a second metro site, then an IX, in that order. Cash reserve and
   profitability are checked again before each purchase, using updated financials.
-  Only affordable upgrades are installed; skipped upgrades are not retried later.
+  Only affordable upgrades are installed; skipped generators and second sites
+  are not retried later.
   The game's rules exclude IX founding at sites with an existing exchange and
-  at China sites. Broadband, links, transit, and licences still need to be arranged separately.
+  at China sites. Broadband, transit, and licences still need to be arranged separately.
+- For each newly selected PoP, Herder shortlists the **five nearest buildable
+  cities** by the game's geographic distance, then orders up to **two new land
+  dark-fibre routes** within that shortlist. It skips sea routes, routes the game
+  forbids, and already linked pairs. It never searches beyond the five to fill
+  the quota. Destination PoPs are bought if needed, including standard routers,
+  and get the same generator/second-site/IX attempts without recursive expansion.
+  The continent filter applies to the primary PoP, not these nearby destinations.
+- Fibre is owned terrestrial construction using the highest-channel-count line
+  system currently unlocked (C+L, ROADM, then Lite). The full quote includes
+  digging, line system, amplifiers and any destination PoP/standard routers.
+  Cash and profit are rechecked for each order. Construction takes the game's
+  normal lead time; optical channels are not installed automatically, so these
+  routes still need lighting before carrying traffic. Skipped routes are not retried.
+- While automation is enabled, IX maintenance visits **one owned PoP per second**,
+  cycling through every owned city independently of new PoP purchases. It starts
+  an owned IX where allowed, otherwise joins or upgrades the city's **main local
+  Internet exchange** to the fastest single-port tier its current router supports.
+  Extra exchanges are ignored, existing LAG counts are preserved, and no LAG
+  members are added. The reserve, profitability requirement, and router port
+  availability apply. Negotiated local IXs use their actual quote without haggling;
+  unaffordable or temporarily blocked sites are reconsidered on the next scan.
 
 Reserve, continent, and profitability preferences are saved in browser local storage. A purchase
 or quote failure stops auto-buy; review the game before enabling it again.
 Puzzle and Architect modes are excluded. Automated actions use the game's quiet
 operations helper to preserve your selected site, detail tab and confirmation,
-then refresh and save after the view is restored.
+then refresh and save after the view is restored. Automation waits while a game
+dialog or manual link build is open.
 
 Run the simulated game and UI checks with `node --test tests/series-of-tubes.test.js`.
