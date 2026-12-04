@@ -691,3 +691,66 @@ test('North America uses the game region code and migrates the previous preferen
   app.enable();
   assert.deepEqual(app.purchases, ['america']);
 });
+
+
+test('IX scan skips many completed sites and processes five outstanding sites per tick', () => {
+  const app = ixSetup({ cash: 1e7, cities: Array.from({ length: 112 }, (_, i) => ({
+    id: `site${i}`, name: `Site ${i}`, P: 1, cost: 1, ix: 'Local Internet IX',
+  })) });
+  for (let i = 0; i < 100; i++) app.context.S.myIx[`site${i}`] = {};
+  app.enable();
+  app.tick();
+  assert.equal(app.ixPorts.length, 5);
+  assert.deepEqual(app.ixPorts.map(x => x.city), ['site100', 'site101', 'site102', 'site103', 'site104']);
+  app.tick();
+  assert.equal(app.ixPorts.length, 10);
+  app.tick();
+  assert.equal(app.ixPorts.length, 12);
+  app.tick();
+  assert.equal(app.ixPorts.length, 12);
+});
+
+test('batched IX purchases stop at reserve and recheck profitability after each purchase', () => {
+  const cities = Array.from({ length: 8 }, (_, i) => ({
+    id: `site${i}`, name: `Site ${i}`, P: 1, cost: 1, ix: 'Local Internet IX',
+  }));
+  const app = ixSetup({ cash: 58000, cities });
+  app.enable();
+  app.tick();
+  assert.equal(app.ixPorts.length, 2);
+  assert.equal(app.context.S.cash, 50000);
+  const profitable = ixSetup({ cities, saved: { profitableOnly: true } });
+  const buy = profitable.context.ACT.buyIx;
+  profitable.context.ACT.buyIx = args => { buy(args); profitable.context.R.costMo = 30000; };
+  profitable.enable();
+  profitable.tick();
+  assert.equal(profitable.ixPorts.length, 1);
+});
+
+test('both link orders precede primary and destination IX founding', () => {
+  const app = fibreSetup({ ix: true, cash: 551000 });
+  // Each native land order plus destination PoP is 178k and 196k.
+  // There is 77k left after both, enough for one IX while preserving 50k.
+  const sequence = [];
+  const build = app.context.ACT.orderDf;
+  const found = app.context.ACT.foundIx;
+  app.context.ACT.orderDf = () => { sequence.push('link'); build(); };
+  app.context.ACT.foundIx = args => { sequence.push('ix'); found(args); };
+  app.enable();
+  assert.deepEqual(app.fibreOrders.map(x => x.b), ['n1', 'n2']);
+  assert.deepEqual(sequence.slice(0, 2), ['link', 'link']);
+  assert.equal(app.exchanges.length, 1);
+});
+
+test('one link per city pair includes both directions, every link kind and construction states', () => {
+  for (const reverse of [false, true]) for (const kind of ['df', 'wave', 'vxc']) {
+    const app = fibreSetup();
+    app.context.S.links.push({ id: 'already-ordered',
+      a: reverse ? 'n1' : 'origin', b: reverse ? 'origin' : 'n1',
+      kind, ready: 999999, sub: false, own: true });
+    app.enable();
+    assert.deepEqual(app.fibreOrders.map(x => x.b), ['n2', 'n3']);
+    assert.equal(app.context.S.links.filter(x =>
+      (x.a === 'origin' && x.b === 'n1') || (x.a === 'n1' && x.b === 'origin')).length, 1);
+  }
+});

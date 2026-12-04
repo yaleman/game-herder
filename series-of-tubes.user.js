@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.2.4
+// @version      0.2.5
 // @description  Check cash and PoPs, and optionally buy PoPs while keeping a cash reserve.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
@@ -235,6 +235,7 @@
     }
     nearby.sort((a, b) => a.km - b.km || a.city.name.localeCompare(b.city.name));
     const built = [];
+    const newEndpoints = [];
     for (const candidate of nearby.slice(0, 5)) {
       if (built.length >= 2 || gameDialogOpen()) break;
       const destination = candidate.city.id;
@@ -265,11 +266,84 @@
       // Equip newly created endpoints, without recursively building more links.
       if (remote) {
         addResilience(destination);
-        foundExchange(destination);
+        newEndpoints.push(destination);
       }
     }
+    for (const destination of newEndpoints) foundExchange(destination);
     return built.length ? `Ordered land fibre to ${built.join(', ')} using ${specification.n}.` :
       'No affordable new land links among the five closest cities.';
+  }
+
+  function maintainExchange(city) {
+    if (S.myIx?.[city.id]) {
+      exchangeStatus.textContent = `${label(city)}: own IX already started.`;
+      return;
+    }
+    if (typeof foundIxWhy !== 'function') return;
+    if (!foundIxWhy(city.id)) {
+      exchangeStatus.textContent = `${label(city)}: ${foundExchange(city.id)}`;
+      return Boolean(S.myIx?.[city.id]);
+    }
+    if (typeof PORT === 'undefined' ||
+        typeof portOk !== 'function' || typeof ixPortMo !== 'function' ||
+        typeof portsUsed !== 'function' || typeof portsMax !== 'function' ||
+        typeof PORT_SLOT !== 'function' || typeof isDk !== 'function' ||
+        typeof ACT.buyIx !== 'function' || !S.ixp ||
+        (typeof modeOn === 'function' && modeOn('outcast'))) return;
+    const tier = PORT.map((port, index) => ({ port, index }))
+      .filter(({ port, index }) => Number.isFinite(port.g) && port.g > 0 && portOk(city.id, index))
+      .sort((a, b) => b.port.g - a.port.g)[0]?.index;
+    if (tier === undefined) return;
+    // Only the city's main local Internet exchange, never the extra exchanges.
+    if (!city.ix) {
+      exchangeStatus.textContent = `${label(city)}: no main local Internet IX is available.`;
+      return;
+    }
+    const exchanges = [city.id];
+    if (exchanges.some(id => PORT[S.ixp[id]]?.g >= PORT[tier].g)) {
+      exchangeStatus.textContent = `${label(city)}: IX port already at least ${PORT[tier].n}.`;
+      return;
+    }
+    const candidates = [];
+    for (const id of exchanges) {
+      const had = S.ixp[id] !== undefined;
+      const count = had ? ((S.ixn || {})[id] || 1) : 1;
+      const slots = (PORT_SLOT(tier) - (had ? PORT_SLOT(S.ixp[id]) : 0)) * count;
+      if (!Number.isFinite(slots) || portsUsed(city.id) + slots > portsMax(city.id) + 1e-9) continue;
+      // Negotiated exchanges require their actual quote, never a guessed list price.
+      let quote;
+      let cost;
+      if (!had && isDk(id)) {
+        if (typeof dkState !== 'function' || typeof dkQuoteMult !== 'function' ||
+            typeof ACT.dkAccept !== 'function') continue;
+        const dk = dkState();
+        if (dk.q || dk.stall > S.day) continue;
+        const old = dk.lastQ?.[id];
+        quote = { city: id, tier, m: old && old.until > S.day ? old.m : dkQuoteMult(),
+          h: old && old.until > S.day ? old.h : 0 };
+        dk.lastQ = dk.lastQ || {};
+        dk.lastQ[id] = { m: quote.m, h: quote.h, until: S.day + 90 };
+        const present = Object.hasOwn(dk.m, id), previous = dk.m[id];
+        try { dk.m[id] = quote.m; cost = ixPortMo(id, tier); }
+        finally { if (present) dk.m[id] = previous; else delete dk.m[id]; }
+      } else cost = ixPortMo(id, tier) * count;
+      if (Number.isFinite(cost) && cost >= 0) candidates.push({ id, cost, quote });
+    }
+    candidates.sort((a, b) => a.cost - b.cost || a.id.localeCompare(b.id));
+    const next = candidates[0];
+    if (!next || !canSpendAutomatically(next.cost)) {
+      exchangeStatus.textContent = `${label(city)}: waiting to install a ${PORT[tier].n} IX port.`;
+      return;
+    }
+    performAutomaticAction(() => withBuildSettings(() => {
+      if (next.quote) { dkState().q = next.quote; ACT.dkAccept(); }
+      else ACT.buyIx({ city: next.id, tier });
+    }));
+    if (S.ixp[next.id] !== tier || S.cash < settings.reserve) {
+      throw new Error('IX port purchase did not complete as quoted.');
+    }
+    exchangeStatus.textContent = `${label(city)}: installed a ${PORT[tier].n} IX port.`;
+    return true;
   }
 
   let exchangeCursor = 0;
@@ -280,77 +354,15 @@
     try {
       const cities = CITIES.filter(c => Object.hasOwn(S.pops, c.id));
       if (!cities.length) return;
-      // One owned city each second; every PoP is revisited as the cursor wraps.
-      exchangeCursor %= cities.length;
-      const city = cities[exchangeCursor++];
-      if (S.myIx?.[city.id]) {
-        exchangeStatus.textContent = `${label(city)}: own IX already started.`;
-        return;
+      // Skip completed/blocked sites immediately; allow five purchases per tick.
+      // Keep a rotating cursor so the next tick continues beyond this batch.
+      let purchases = 0;
+      for (let checked = 0; checked < cities.length && purchases < 5; checked++) {
+        if (gameDialogOpen() || (settings.profitableOnly && !isProfitable())) break;
+        exchangeCursor %= cities.length;
+        if (maintainExchange(cities[exchangeCursor++])) purchases++;
       }
-      if (typeof foundIxWhy !== 'function') return;
-      if (!foundIxWhy(city.id)) {
-        exchangeStatus.textContent = `${label(city)}: ${foundExchange(city.id)}`;
-        return;
-      }
-      if (typeof PORT === 'undefined' ||
-          typeof portOk !== 'function' || typeof ixPortMo !== 'function' ||
-          typeof portsUsed !== 'function' || typeof portsMax !== 'function' ||
-          typeof PORT_SLOT !== 'function' || typeof isDk !== 'function' ||
-          typeof ACT.buyIx !== 'function' || !S.ixp ||
-          (typeof modeOn === 'function' && modeOn('outcast'))) return;
-      const tier = PORT.map((port, index) => ({ port, index }))
-        .filter(({ port, index }) => Number.isFinite(port.g) && port.g > 0 && portOk(city.id, index))
-        .sort((a, b) => b.port.g - a.port.g)[0]?.index;
-      if (tier === undefined) return;
-      // Only the city's main local Internet exchange, never the extra exchanges.
-      if (!city.ix) {
-        exchangeStatus.textContent = `${label(city)}: no main local Internet IX is available.`;
-        return;
-      }
-      const exchanges = [city.id];
-      if (exchanges.some(id => PORT[S.ixp[id]]?.g >= PORT[tier].g)) {
-        exchangeStatus.textContent = `${label(city)}: IX port already at least ${PORT[tier].n}.`;
-        return;
-      }
-      const candidates = [];
-      for (const id of exchanges) {
-        const had = S.ixp[id] !== undefined;
-        const count = had ? ((S.ixn || {})[id] || 1) : 1;
-        const slots = (PORT_SLOT(tier) - (had ? PORT_SLOT(S.ixp[id]) : 0)) * count;
-        if (!Number.isFinite(slots) || portsUsed(city.id) + slots > portsMax(city.id) + 1e-9) continue;
-        // Negotiated exchanges require their actual quote, never a guessed list price.
-        let quote;
-        let cost;
-        if (!had && isDk(id)) {
-          if (typeof dkState !== 'function' || typeof dkQuoteMult !== 'function' ||
-              typeof ACT.dkAccept !== 'function') continue;
-          const dk = dkState();
-          if (dk.q || dk.stall > S.day) continue;
-          const old = dk.lastQ?.[id];
-          quote = { city: id, tier, m: old && old.until > S.day ? old.m : dkQuoteMult(),
-            h: old && old.until > S.day ? old.h : 0 };
-          dk.lastQ = dk.lastQ || {};
-          dk.lastQ[id] = { m: quote.m, h: quote.h, until: S.day + 90 };
-          const present = Object.hasOwn(dk.m, id), previous = dk.m[id];
-          try { dk.m[id] = quote.m; cost = ixPortMo(id, tier); }
-          finally { if (present) dk.m[id] = previous; else delete dk.m[id]; }
-        } else cost = ixPortMo(id, tier) * count;
-        if (Number.isFinite(cost) && cost >= 0) candidates.push({ id, cost, quote });
-      }
-      candidates.sort((a, b) => a.cost - b.cost || a.id.localeCompare(b.id));
-      const next = candidates[0];
-      if (!next || !canSpendAutomatically(next.cost)) {
-        exchangeStatus.textContent = `${label(city)}: waiting to install a ${PORT[tier].n} IX port.`;
-        return;
-      }
-      performAutomaticAction(() => withBuildSettings(() => {
-        if (next.quote) { dkState().q = next.quote; ACT.dkAccept(); }
-        else ACT.buyIx({ city: next.id, tier });
-      }));
-      if (S.ixp[next.id] !== tier || S.cash < settings.reserve) {
-        throw new Error('IX port purchase did not complete as quoted.');
-      }
-      exchangeStatus.textContent = `${label(city)}: installed a ${PORT[tier].n} IX port.`;
+      if (purchases) exchangeStatus.textContent = `IX scan: updated ${purchases} sites this cycle.`;
     } catch (_) {
       autoBuy.checked = false;
       automationError = 'Automation stopped: IX maintenance purchase or quote failed. Review the game before enabling again.';
@@ -394,8 +406,8 @@
         throw new Error('Purchase did not complete as quoted.');
       }
       const resilienceMessage = addResilience(next.city.id);
-      const exchangeMessage = foundExchange(next.city.id);
       const linkMessage = connectNearby(next.city.id);
+      const exchangeMessage = foundExchange(next.city.id);
       automationStatus.textContent = `Bought ${description}. ${resilienceMessage} ${exchangeMessage} ${linkMessage} Cash: ${money.format(S.cash)}.`;
       redraw();
     } catch (_) {

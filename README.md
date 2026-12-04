@@ -40,7 +40,7 @@ its standard router configuration and normal save behavior.
   may create up to two additional destination PoPs.
 - Off-map cities and cities requiring a China licence you don't own are skipped.
   After buying a PoP and its configured standard routers, Herder attempts a
-  generator, a second metro site, then an IX, in that order. Cash reserve and
+  generator and a second metro site, then the nearby-link cycle, then IXs. Cash reserve and
   profitability are checked again before each purchase, using updated financials.
   Only affordable upgrades are installed; skipped generators and second sites
   are not retried later.
@@ -59,8 +59,10 @@ its standard router configuration and normal save behavior.
   Cash and profit are rechecked for each order. Construction takes the game's
   normal lead time; optical channels are not installed automatically, so these
   routes still need lighting before carrying traffic. Skipped routes are not retried.
-- While automation is enabled, IX maintenance visits **one owned PoP per second**,
-  cycling through every owned city independently of new PoP purchases. It starts
+- While automation is enabled, IX maintenance scans owned PoPs each second and
+  makes up to **five IX purchases per tick**, skipping completed or blocked sites
+  immediately. A rotating cursor continues through the network across batches.
+  New PoPs finish their nearby-link attempts before any IX purchases. It starts
   an owned IX where allowed, otherwise joins or upgrades the city's **main local
   Internet exchange** to the fastest single-port tier its current router supports.
   Extra exchanges are ignored, existing LAG counts are preserved, and no LAG
