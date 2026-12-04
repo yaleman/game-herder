@@ -1,13 +1,15 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.1.0
+// @version      0.1.1
 // @description  Read your cash, check PoP ownership, and quote new PoPs.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
 // @grant        none
 // @sandbox      raw
 // @noframes
+// @downloadURL https://raw.githubusercontent.com/yaleman/game-herder/main/series-of-tubes.user.js
+// @updateURL https://raw.githubusercontent.com/yaleman/game-herder/main/series-of-tubes.user.js
 // ==/UserScript==
 
 (() => {
