@@ -25,11 +25,13 @@ its standard router configuration and normal save behavior.
 
 - **Minimum cash to keep** selects the reserve left after automated spending:
   $50k (default), $500k, $5m, $50m, $500m, $1b, or $5b.
-- **Only take actions when the company is profitable** optionally requires monthly
-  revenue to exceed monthly costs before any automated purchase. Break-even,
-  losses, or unavailable financial data pause purchases until profit is positive.
-  This checkbox defaults to off and its preference is saved.
+- All automated purchases require **positive monthly profit**: revenue must
+  exceed costs. Break-even, losses, or unavailable financial data pause automated
+  purchases until profit is positive. This built-in rule cannot be disabled.
 - **Buy PoPs in** selects one continent or **Any continent**.
+- **Land connections per PoP** selects a target from **1–10**, default **3**.
+  Existing distinct land-fibre neighbours count toward the target, including
+  connections under construction. Lowering it does not remove existing links.
 - Check **Automatically buy, connect and maintain PoPs** to enable purchases; uncheck it to stop.
   It starts off on each page load and turns off when a different network is loaded.
 - Every second, Herder considers the first eligible unowned city in the game's
@@ -37,7 +39,7 @@ its standard router configuration and normal save behavior.
   It waits until that city's full startup cost plus your reserve is available,
   rather than buying a cheaper city further down the list. At most one PoP is
   selected by this ranking per check, even with the panel collapsed. Fibre builds
-  may create up to two additional destination PoPs.
+  may create up to the configured target number of additional destination PoPs.
 - Off-map cities and cities requiring a China licence you don't own are skipped.
   After buying a PoP and its configured standard routers, Herder attempts a
   generator and a second metro site, then the nearby-link cycle, then IXs. Cash reserve and
@@ -46,10 +48,11 @@ its standard router configuration and normal save behavior.
   are not retried later.
   The game's rules exclude IX founding at sites with an existing exchange and
   at China sites. Broadband, transit, and licences still need to be arranged separately.
-- For each newly selected PoP, Herder shortlists the **five nearest buildable
-  cities** by the game's geographic distance, then orders up to **two new land
-  dark-fibre routes** within that shortlist. It skips sea routes, routes the game
-  forbids, and already linked pairs. It never searches beyond the five to fill
+- For each newly selected PoP, Herder shortlists the nearest buildable cities
+  by the game's geographic distance, then orders missing land dark-fibre routes
+  toward the configured target. The shortlist contains at least five candidates,
+  expanding to the target size for settings above five. It skips sea routes, routes the game
+  forbids, and already linked pairs. It never searches beyond that shortlist to fill
   the quota. Destination PoPs are bought if needed, including standard routers,
   and get the same generator/second-site/IX attempts without recursive expansion.
   The continent filter applies to the primary PoP, not these nearby destinations.
@@ -62,9 +65,9 @@ its standard router configuration and normal save behavior.
 - The **first startup check** scans existing owned PoPs for missing land links.
   With automation off it only reports gaps. Enabling automation repairs existing
   sites before new expansion or IX spending, and repeats the scan each second.
-  A site needs at least two distinct land-fibre neighbours; links in either
+  A site needs the configured number of distinct land-fibre neighbours; links in either
   direction and links under construction count. Parallel links to one city count
-  as one neighbour. The same five-nearest shortlist and duplicate checks apply.
+  as one neighbour. The same nearest-city shortlist and duplicate checks apply.
   Unaffordable or blocked routes are revisited on later passes.
 - Existing-site repair runs in bounded batches of up to five link orders and
   twenty underlinked site checks per tick. A scan continues across ticks before
@@ -81,7 +84,7 @@ its standard router configuration and normal save behavior.
   availability apply. Negotiated local IXs use their actual quote without haggling;
   unaffordable or temporarily blocked sites are reconsidered on the next scan.
 
-Reserve, continent, and profitability preferences are saved in browser local storage. A purchase
+Reserve, continent, connection target preferences are saved in browser local storage. A purchase
 or quote failure stops auto-buy; review the game before enabling it again.
 Puzzle and Architect modes are excluded. Automated actions use the game's quiet
 operations helper to preserve your selected site, detail tab and confirmation,
@@ -101,3 +104,26 @@ then refreshes and saves once. This manual button works with automation off and
 is disabled when there are no transit connections or the game API is unavailable.
 It does not cancel IX ports, PNIs, or fibre links. If a cancellation fails, the
 batch stops and reports how many completed; review the game before retrying.
+
+
+### Progressive router upgrades
+
+Choose a model in **Automatically upgrade routers to**, then tick its checkbox.
+The dropdown includes the game's full router catalogue, including Chonk 800 and
+The Router at the End of the Universe. The initial target is Chonk 800. The model
+selection is saved; automatic router purchases start off on reload and turn off
+when a different network is loaded. This checkbox works independently of the
+PoP/link/IX automation checkbox.
+
+Herder upgrades one eligible PoP per second directly to the selected model,
+replacing all routers at that site together. It uses the game's full replacement
+quote, including router count and trade-in, and respects the cash reserve and
+built-in profitability rule. Routers already at or above the selected forwarding
+capacity are left alone, and port/line classes cannot be reduced. It skips
+incompatible sites and the game's same-day replacement cooldown, and waits for
+locked targets rather than buying intermediate models. Blocked sites are revisited.
+
+Replacement uses the normal game action and preserves your open site and tab.
+Single-router sites may briefly go offline during replacement; multi-router sites
+use the game's normal rolling replacement behavior. A failed replacement stops
+this checkbox and reports the failure. Manual dialogs pause router purchases.

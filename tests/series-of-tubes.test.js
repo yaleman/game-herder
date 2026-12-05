@@ -6,7 +6,7 @@ const path = require('node:path');
 
 const script = fs.readFileSync(path.join(__dirname, '../series-of-tubes.user.js'), 'utf8');
 
-function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, ix = false, resilience = false, fibre = false, maintenance = false, owned = [], transit = [] } = {}) {
+function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, ix = false, resilience = false, fibre = false, maintenance = false, owned = [], transit = [], routers = false } = {}) {
   const elements = new Map();
   class Element {
     constructor(tag) {
@@ -33,6 +33,7 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
   const renderedViews = [];
   const fibreOrders = [];
   const ixPorts = [];
+  const routerUpgrades = [];
   let tick;
   const context = vm.createContext({
     document: {
@@ -166,6 +167,31 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
       context.ACT.buyIx(q);
     };
   }
+  if (routers) {
+    context.RG = [
+      { n: 'Rusty Router 9000', pn: '100G', cap: 400, cost: 0, cls: 0, lvl: 1, maxP: 1, maxLT: 1 },
+      { n: 'Edge Lord 400', pn: '400G', cap: 3200, cost: 30000, cls: 1, lvl: 2, maxP: 2, maxLT: 2 },
+      { n: 'Chonk 800', pn: '800G', cap: 12800, cost: 90000, cls: 2, lvl: 3, maxP: 3, maxLT: 3 },
+      { n: 'Absolute Unit 1.6T', pn: '1.6T', cap: 51200, cost: 250000, cls: 3, lvl: 4, maxP: 4, maxLT: 5 },
+      { n: 'Absolute Unit 3.2T', pn: '3.2T', cap: 204800, cost: 600000, cls: 4, lvl: 7, maxP: 5, maxLT: 6 },
+      { n: 'The Router at the End of the Universe', pn: '3.2T', cap: 819200, cost: 3000000, cls: 4, lvl: 13, maxP: 5, maxLT: 6, badge: 'U' },
+      { n: 'Mikrowtik CCR 3.2T', pn: '3.2T', cap: 51200, cost: 45000, cls: 4, lvl: 11, maxP: 5, maxLT: 6, badge: 'M' },
+    ];
+    context.routerLevel = 13;
+    context.techOk = (_kind, _id, level) => level <= context.routerLevel;
+    context.modelFits = city => context.S.pops[city].incompatible ? 'Incompatible' : '';
+    context.swapCost = (city, g) => {
+      const pop = context.S.pops[city], count = pop.routers || 1;
+      return Math.max(0, context.RG[g].cost * count - Math.round(context.RG[pop.rgen || 0].cost * count * 0.3));
+    };
+    context.ACT.upRouter = ({ city, g }) => {
+      routerUpgrades.push({ city, g });
+      context.S.cash -= context.swapCost(city, g);
+      context.S.pops[city].rgen = g;
+      context.S.pops[city].rupDay = context.S.day;
+      context.after();
+    };
+  }
   context.ACT.cancelTransit = ({ id, ok }) => {
     assert.equal(ok, true);
     context.S.transit = context.S.transit.filter(connection => connection.id !== id);
@@ -176,7 +202,7 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
   vm.runInContext(script, context);
   const control = suffix => elements.get(`game-herder-tubes-${suffix}`);
   const enable = () => { control('auto-buy').checked = true; control('auto-buy').listeners.change(); };
-  return { context, purchases, exchanges, upgrades, renderedViews, fibreOrders, ixPorts, control, enable, tick: () => tick(), storage };
+  return { context, purchases, exchanges, upgrades, renderedViews, fibreOrders, ixPorts, routerUpgrades, control, enable, tick: () => tick(), storage };
 }
 
 test('reserve choices and default; purchases require opt-in and checkbox stops them', () => {
@@ -302,11 +328,9 @@ test('uses the complete current quote including standard routers before spending
 });
 
 
-test('profitability checkbox blocks losses and break-even, then resumes when profitable', () => {
+test('built-in profitability rule blocks losses and break-even, then resumes when profitable', () => {
   const app = setup({ cash: 1e6 });
-  assert.equal(app.control('profitable-only').checked, false);
-  app.control('profitable-only').checked = true;
-  app.control('profitable-only').listeners.change();
+  assert.equal(app.control('profitable-only'), undefined);
   app.context.R.revMo = 5000;
   app.enable();
   assert.equal(app.purchases.length, 0);
@@ -320,15 +344,13 @@ test('profitability checkbox blocks losses and break-even, then resumes when pro
   app.context.R.costMo = 20000;
   app.tick();
   assert.equal(app.purchases.length, 1);
-  app.control('profitable-only').checked = false;
-  app.control('profitable-only').listeners.change();
   app.tick();
-  assert.deepEqual(app.purchases, ['alpha', 'zulu']);
+  assert.deepEqual(app.purchases, ['alpha']);
 });
 
-test('profitability requirement persists and blocks unavailable or invalid financial data', () => {
-  const app = setup({ saved: { profitableOnly: true } });
-  assert.equal(app.control('profitable-only').checked, true);
+test('legacy opt-out cannot bypass profitability and unavailable financials block purchases', () => {
+  const app = setup({ saved: { profitableOnly: false } });
+  assert.equal(app.control('profitable-only'), undefined);
   delete app.context.R;
   app.enable();
   assert.equal(app.purchases.length, 0);
@@ -338,9 +360,8 @@ test('profitability requirement persists and blocks unavailable or invalid finan
     app.tick();
     assert.equal(app.purchases.length, 0);
   }
-  app.control('profitable-only').checked = false;
-  app.control('profitable-only').listeners.change();
-  assert.equal(JSON.parse(app.storage.get('game-herder-tubes-settings')).profitableOnly, false);
+  app.control('reserve').change(500000);
+  assert.equal(Object.hasOwn(JSON.parse(app.storage.get('game-herder-tubes-settings')), 'profitableOnly'), false);
 });
 
 test('positive profit never overrides the cash reserve', () => {
@@ -474,7 +495,7 @@ function fibreSetup(options = {}) {
     { id: 'origin', name: 'Origin', P: 1000, reg: 'EU', cost: 100000, distance: 0 },
     ...Array.from({ length: 7 }, (_, i) => ({ id: `n${i + 1}`, name: `Neighbour ${i + 1}`,
       P: 10, reg: 'EU', cost: 10000, distance: (i + 1) * 100 })),
-  ], ...options });
+  ], ...options, saved: { connectionTarget: 2, ...options.saved } });
 }
 
 test('shortlists five nearby cities and builds only two owned land links with best unlocked system', () => {
@@ -942,4 +963,246 @@ test('manual bulk cancellation works with automation off, losses and no spare ca
   assert.equal(app.control('auto-buy').checked, false);
   app.control('cancel-transit').listeners.click();
   assert.equal(app.context.S.transit.length, 0);
+});
+
+
+test('connection target dropdown offers 1 through 10 and defaults to 3', () => {
+  const app = setup();
+  assert.equal(app.control('connection-target').value, '3');
+  assert.deepEqual(app.control('connection-target').children.map(c => c.value),
+    Array.from({ length: 10 }, (_, i) => String(i + 1)));
+});
+
+test('connection target preferences persist with strict validation', () => {
+  const app = setup({ saved: { connectionTarget: 7 } });
+  assert.equal(app.control('connection-target').value, '7');
+  app.control('connection-target').change('10');
+  assert.equal(JSON.parse(app.storage.get('game-herder-tubes-settings')).connectionTarget, 10);
+  app.control('connection-target').change('2.5');
+  assert.equal(app.control('connection-target').value, '10');
+  for (const value of [0, 11, -1, 1.5, '5', null]) {
+    const invalid = setup({ saved: { connectionTarget: value } });
+    assert.equal(invalid.control('connection-target').value, '3');
+  }
+});
+
+test('new PoPs build three connections with the default target', () => {
+  const app = fibreSetup({ saved: { connectionTarget: 3 } });
+  app.enable();
+  assert.deepEqual(app.fibreOrders.map(x => x.b), ['n1', 'n2', 'n3']);
+});
+
+test('target 1 adds only the missing connection and leaves existing links alone when lowered', () => {
+  const app = fibreSetup({ saved: { connectionTarget: 1 } });
+  app.enable();
+  assert.deepEqual(app.fibreOrders.map(x => x.b), ['n1']);
+  app.control('auto-buy').checked = false;
+  const before = app.context.S.links.slice();
+  app.control('connection-target').change('1');
+  assert.deepEqual(app.context.S.links, before);
+});
+
+test('target 10 expands nearest shortlist and builds ten different land links', () => {
+  const app = fibreSetup({ cash: 1e8, saved: { connectionTarget: 10 }, cities: [
+    { id: 'origin', name: 'Origin', P: 1000, reg: 'EU', cost: 100000, distance: 0 },
+    ...Array.from({ length: 12 }, (_, i) => ({ id: `n${i + 1}`, name: `Neighbour ${i + 1}`,
+      P: 10, reg: 'EU', cost: 10000, distance: (i + 1) * 100 })),
+  ] });
+  app.enable();
+  assert.equal(app.fibreOrders.length, 10);
+  assert.equal(new Set(app.fibreOrders.map(x => x.b)).size, 10);
+  assert.equal(app.fibreOrders.at(-1).b, 'n10');
+});
+
+test('existing PoP repair uses the changed target and still respects the five-order batch', () => {
+  const app = fibreSetup({ owned: ['origin'], saved: { connectionTarget: 2 } });
+  app.context.S.links.push({ id: 'one', a: 'origin', b: 'n1', kind: 'df', sub: false });
+  app.context.S.links.push({ id: 'two', a: 'origin', b: 'n2', kind: 'df', sub: false });
+  app.control('connection-target').change('3');
+  assert.match(app.control('link-status').textContent, /need links to 3 distinct cities/);
+  app.enable();
+  assert.deepEqual(app.fibreOrders.filter(x => x.a === 'origin').map(x => x.b), ['n3']);
+});
+
+
+test('large existing-site target keeps maintenance at five orders per tick', () => {
+  const app = fibreSetup({ cash: 1e8, owned: ['origin', 'n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7'],
+    saved: { connectionTarget: 10 } });
+  app.enable();
+  assert.equal(app.fibreOrders.length, 5);
+  const before = app.fibreOrders.length;
+  app.tick();
+  assert.ok(app.fibreOrders.length <= before + 5);
+});
+
+
+function enableRouters(app) {
+  app.control('router-enable').checked = true;
+  app.control('router-enable').listeners.change();
+}
+
+test('router dropdown includes every model including Chonk and Universe and starts disabled for purchases', () => {
+  const app = setup({ routers: true, owned: ['small'] });
+  assert.equal(app.control('router-enable').checked, false);
+  assert.equal(app.control('router-target').children[0].children.length, app.context.RG.length);
+  assert.equal(app.control('router-target').value, '2');
+  const labels = app.control('router-target').children[0].children.map(x => x.textContent).join(' ');
+  assert.match(labels, /Chonk 800/);
+  assert.match(labels, /Router at the End of the Universe/);
+  app.tick();
+  assert.equal(app.routerUpgrades.length, 0);
+});
+
+test('router checkbox independently upgrades one PoP per tick with the main automation off', () => {
+  const app = setup({ routers: true, cash: 1e7, owned: ['small', 'zulu', 'alpha'] });
+  enableRouters(app);
+  assert.equal(app.routerUpgrades.length, 0);
+  app.tick();
+  assert.equal(app.routerUpgrades.length, 1);
+  app.tick();
+  assert.equal(app.routerUpgrades.length, 2);
+  app.tick();
+  assert.equal(app.routerUpgrades.length, 3);
+  app.tick();
+  assert.equal(app.routerUpgrades.length, 3);
+  assert.equal(app.control('auto-buy').checked, false);
+});
+
+test('router upgrades preserve view and quote the entire multi-router PoP with trade-in', () => {
+  const app = setup({ routers: true, cash: 293000, owned: ['small'] });
+  Object.assign(app.context.S.pops.small, { rgen: 1, routers: 3 }); // 3 * 90k - 3 * 30k * 0.3 = 243k.
+  const original = { ...app.context.UI };
+  enableRouters(app);
+  app.tick();
+  assert.equal(app.context.S.cash, 50000);
+  assert.equal(app.context.S.pops.small.routers, 3);
+  assert.equal(app.context.S.pops.small.rgen, 2);
+  assert.deepEqual(app.context.UI, original);
+  assert.equal(app.renderedViews.length, 1);
+});
+
+test('router upgrade waits for reserve and positive profit and retries later', () => {
+  const app = setup({ routers: true, cash: 139999, owned: ['small'], saved: { profitableOnly: true } });
+  enableRouters(app);
+  app.tick();
+  assert.equal(app.routerUpgrades.length, 0);
+  app.context.S.cash++;
+  app.context.R.revMo = 0;
+  app.tick();
+  assert.equal(app.routerUpgrades.length, 0);
+  app.context.R.revMo = 20000;
+  app.tick();
+  assert.equal(app.routerUpgrades.length, 1);
+  assert.equal(app.context.S.cash, 50000);
+});
+
+test('router selection supports same-port-class Universe upgrade and skips stronger current routers', () => {
+  const app = setup({ routers: true, cash: 1e8, owned: ['small', 'zulu', 'alpha'] });
+  app.context.S.pops.small.rgen = 4;
+  app.context.S.pops.zulu.rgen = 5;
+  app.context.S.pops.alpha.rgen = 6;
+  app.control('router-target').change('5');
+  enableRouters(app);
+  app.tick();
+  app.tick();
+  assert.deepEqual(app.routerUpgrades, [{ city: 'small', g: 5 }, { city: 'alpha', g: 5 }]);
+  app.control('router-target').change('2');
+  app.tick();
+  assert.equal(app.routerUpgrades.length, 2);
+});
+
+test('later-unlocked lower capacity variants never replace a more capable current router', () => {
+  const app = setup({ routers: true, cash: 1e8, owned: ['small'] });
+  app.context.S.pops.small.rgen = 4;
+  app.control('router-target').change('6');
+  enableRouters(app);
+  app.tick();
+  assert.equal(app.routerUpgrades.length, 0);
+});
+
+test('locked targets wait without buying intermediate models', () => {
+  const app = setup({ routers: true, cash: 1e8, owned: ['small'] });
+  app.control('router-target').change('5');
+  app.context.routerLevel = 3;
+  enableRouters(app);
+  app.tick();
+  assert.equal(app.routerUpgrades.length, 0);
+  assert.match(app.control('router-status').textContent, /unlock/);
+  app.context.routerLevel = 13;
+  app.tick();
+  assert.deepEqual(app.routerUpgrades, [{ city: 'small', g: 5 }]);
+});
+
+test('incompatible and cooldown sites are skipped and revisited', () => {
+  const app = setup({ routers: true, cash: 1e8, owned: ['small', 'zulu', 'alpha'] });
+  app.context.S.pops.small.incompatible = true;
+  app.context.S.pops.zulu.rupDay = app.context.S.day;
+  enableRouters(app);
+  app.tick();
+  assert.deepEqual(app.routerUpgrades, [{ city: 'alpha', g: 2 }]);
+  app.context.S.day++;
+  app.tick();
+  assert.equal(app.context.S.pops.zulu.rgen, 2);
+  app.context.S.pops.small.incompatible = false;
+  app.tick();
+  assert.equal(app.context.S.pops.small.rgen, 2);
+});
+
+test('target preference persists but enabling purchases never persists', () => {
+  const app = setup({ routers: true, saved: { routerTarget: 5, routerEnabled: true } });
+  assert.equal(app.control('router-target').value, '5');
+  assert.equal(app.control('router-enable').checked, false);
+  app.control('router-target').change('2');
+  assert.equal(JSON.parse(app.storage.get('game-herder-tubes-settings')).routerTarget, 2);
+  app.control('router-target').change('999');
+  assert.equal(app.control('router-target').value, '2');
+  const invalid = setup({ routers: true, saved: { routerTarget: 999 } });
+  assert.equal(invalid.control('router-target').value, '2');
+});
+
+test('router purchases pause during manual work and disable on a changed network', () => {
+  const app = setup({ routers: true, cash: 1e8, owned: ['small'] });
+  enableRouters(app);
+  app.context.UI.pending = { a: 'manual', b: 'build' };
+  app.tick();
+  assert.equal(app.routerUpgrades.length, 0);
+  app.context.UI.pending = null;
+  app.context.S = { ...app.context.S };
+  app.tick();
+  assert.equal(app.routerUpgrades.length, 0);
+  assert.equal(app.control('router-enable').checked, false);
+});
+
+test('router purchase failure stops that checkbox without further attempts', () => {
+  const app = setup({ routers: true, cash: 1e8, owned: ['small', 'zulu'] });
+  app.context.ACT.upRouter = () => {};
+  enableRouters(app);
+  app.tick();
+  assert.equal(app.control('router-enable').checked, false);
+  assert.match(app.control('router-status').textContent, /stopped/);
+  app.tick();
+  assert.equal(app.context.S.pops.zulu.rgen, undefined);
+});
+
+
+test('built-in profit rule also applies to routers even when a saved opt-out exists', () => {
+  const app = setup({ routers: true, cash: 1e8, owned: ['small'], saved: { profitableOnly: false } });
+  app.context.R.revMo = 0;
+  enableRouters(app);
+  app.tick();
+  assert.equal(app.routerUpgrades.length, 0);
+  app.context.R.revMo = 20000;
+  app.tick();
+  assert.equal(app.routerUpgrades.length, 1);
+});
+
+test('built-in profit rule blocks IX maintenance despite a saved opt-out', () => {
+  const app = ixSetup({ saved: { profitableOnly: false } });
+  app.context.R.revMo = 0;
+  app.enable();
+  app.tick();
+  assert.equal(app.ixPorts.length, 0);
+  app.context.R.revMo = 20000;
+  app.tick();
+  assert.equal(app.ixPorts.length, 1);
 });

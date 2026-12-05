@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.2.7
+// @version      0.2.8
 // @description  Check cash and PoPs, and optionally buy PoPs while keeping a cash reserve.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
@@ -81,12 +81,14 @@
     [50e6, '$50m'], [500e6, '$500m'], [1e9, '$1b'], [5e9, '$5b']];
   const continents = [['', 'Any continent'], ['AF', 'Africa'], ['AS', 'Asia'],
     ['EU', 'Europe'], ['AM', 'North America'], ['OC', 'Oceania'], ['SA', 'South America']];
+  const validConnectionTarget = value => Number.isInteger(value) && value >= 1 && value <= 10;
   const settingsKey = 'game-herder-tubes-settings';
-  let settings = { reserve: 50e3, continent: '', profitableOnly: false };
+  let settings = { reserve: 50e3, continent: '', connectionTarget: 3, routerTarget: null };
   try {
     const saved = JSON.parse(localStorage.getItem(settingsKey));
+    if (Number.isInteger(saved?.routerTarget) && saved.routerTarget >= 0) settings.routerTarget = saved.routerTarget;
+    if (validConnectionTarget(saved?.connectionTarget)) settings.connectionTarget = saved.connectionTarget;
     if (saved?.continent === 'NA') saved.continent = 'AM';
-    if (typeof saved?.profitableOnly === 'boolean') settings.profitableOnly = saved.profitableOnly;
     if (reserves.some(([value]) => value === saved?.reserve)) settings.reserve = saved.reserve;
     if (continents.some(([value]) => value === saved?.continent)) settings.continent = saved.continent;
   } catch (_) { /* Storage may be unavailable; defaults still work. */ }
@@ -134,7 +136,7 @@
   function canSpendAutomatically(cost) {
     const game = currentGame();
     return !game.error && Number.isFinite(cost) && cost >= 0 &&
-      game.cash - cost >= settings.reserve && (!settings.profitableOnly || isProfitable());
+      game.cash - cost >= settings.reserve && isProfitable();
   }
 
   function performAutomaticAction(action) {
@@ -237,9 +239,9 @@
       typeof AMP_COST !== 'undefined';
   }
 
-  function connectNearby(city, { limit = 2, onBuilt = () => {}, deferExchanges = false } = {}) {
-    const needed = Math.min(limit, 2 - landNeighbours(city).size);
-    if (needed <= 0) return 'Already linked to at least two distinct cities over land fibre.';
+  function connectNearby(city, { limit = settings.connectionTarget, onBuilt = () => {}, deferExchanges = false } = {}) {
+    const needed = Math.min(limit, settings.connectionTarget - landNeighbours(city).size);
+    if (needed <= 0) return `Already linked to at least ${settings.connectionTarget} distinct cities over land fibre.`;
     if (!landBuildingAvailable()) return 'Land fibre building unavailable in this game version.';
     if (glassLvl() < 2) return 'Land fibre building is not unlocked yet.';
     const systems = Object.entries(DF_SYS).filter(([id, system]) =>
@@ -247,7 +249,8 @@
       .sort((a, b) => b[1].max - a[1].max || b[1].lvl - a[1].lvl);
     if (!systems.length) return 'No line system is unlocked.';
     const [system, specification] = systems[0];
-    // Shortlist first; never reach beyond the five closest buildable cities.
+    // Keep at least five candidates, expanding for larger configured targets.
+    const shortlistSize = Math.max(5, settings.connectionTarget);
     const nearby = CITIES.filter(c => c.id !== city && cityOn(c.id) &&
       (!cnCity(c.id) || cnOk())).map(c => ({ city: c, km: kmBetween(city, c.id) }));
     if (nearby.some(c => !Number.isFinite(c.km) || c.km < 0)) {
@@ -256,7 +259,7 @@
     nearby.sort((a, b) => a.km - b.km || a.city.name.localeCompare(b.city.name));
     const built = [];
     const newEndpoints = [];
-    for (const candidate of nearby.slice(0, 5)) {
+    for (const candidate of nearby.slice(0, shortlistSize)) {
       if (built.length >= needed || gameDialogOpen()) break;
       const destination = candidate.city.id;
       if (isSub(city, destination) || !dfAllowed(city, destination) ||
@@ -292,7 +295,7 @@
     }
     if (!deferExchanges) for (const destination of newEndpoints) foundExchange(destination);
     return built.length ? `Ordered land fibre to ${built.join(', ')} using ${specification.n}.` :
-      'No affordable new land links among the five closest cities.';
+      `No affordable new land links among the ${shortlistSize} closest cities.`;
   }
 
   let linkSweep;
@@ -300,8 +303,8 @@
     const game = currentGame();
     if (game.error) { linkStatus.textContent = game.error; return true; }
     const cities = game.cities.filter(city => Object.hasOwn(game.pops, city.id));
-    const missing = cities.filter(city => landNeighbours(city.id).size < 2).length;
-    linkStatus.textContent = `Land-link scan: ${missing} of ${cities.length} owned PoPs need links to two distinct cities.`;
+    const missing = cities.filter(city => landNeighbours(city.id).size < settings.connectionTarget).length;
+    linkStatus.textContent = `Land-link scan: ${missing} of ${cities.length} owned PoPs need links to ${settings.connectionTarget} distinct cities.`;
     // Startup performs this read-only check even before the master checkbox is enabled.
     if (!autoBuy.checked) return true;
     if (!missing) { linkSweep = undefined; return true; }
@@ -312,7 +315,7 @@
     if (S.mode === 'puzzle' || (typeof pzOn === 'function' && pzOn())) return true;
     if (glassLvl() < 2) { linkStatus.textContent = 'Land fibre building is not unlocked yet.'; return true; }
     if (gameDialogOpen()) { linkStatus.textContent += ' Waiting for manual work to close.'; return false; }
-    if (settings.profitableOnly && !isProfitable()) {
+    if (!isProfitable()) {
       linkStatus.textContent += ' Waiting for positive monthly profit.';
       return false;
     }
@@ -322,9 +325,9 @@
       }
       let orders = 0, attempted = 0;
       while (linkSweep.index < linkSweep.cities.length && orders < 5 && attempted < 20) {
-        if (gameDialogOpen() || (settings.profitableOnly && !isProfitable())) return false;
+        if (gameDialogOpen() || (!isProfitable())) return false;
         const city = linkSweep.cities[linkSweep.index++];
-        if (!Object.hasOwn(S.pops, city) || landNeighbours(city).size >= 2) continue;
+        if (!Object.hasOwn(S.pops, city) || landNeighbours(city).size >= settings.connectionTarget) continue;
         attempted++;
         const message = connectNearby(city, { limit: 5 - orders,
           onBuilt: () => { orders++; }, deferExchanges: true });
@@ -342,15 +345,100 @@
     }
   }
 
+  let routerCatalogue;
+  let routerGame;
+  let routerCursor = 0;
+  function syncRouterModels() {
+    const available = typeof RG !== 'undefined' && Array.isArray(RG) && RG.length > 0;
+    routerEnable.disabled = routerSelect.disabled = !available;
+    if (!available || routerCatalogue === RG) return;
+    const entries = document.createDocumentFragment();
+    for (const [index, model] of RG.entries()) {
+      const option = add(entries, 'option', `${model.n} (${model.pn})`);
+      option.value = String(index);
+    }
+    routerSelect.replaceChildren(entries);
+    if (!Number.isInteger(settings.routerTarget) || !RG[settings.routerTarget]) {
+      // Chonk is a useful initial target; purchases still require the checkbox.
+      const chonk = RG.findIndex(model => model.cls === 2 && !model.badge);
+      settings.routerTarget = chonk >= 0 ? chonk : 0;
+    }
+    routerSelect.value = String(settings.routerTarget);
+    routerCatalogue = RG;
+  }
+
+  function routerBelowTarget(current, target) {
+    // Router IDs and unlock levels are not performance rankings: expensive and
+    // specialist models can share a port class, or unlock later with less capacity.
+    return current && target && ['cls', 'cap', 'maxP', 'maxLT'].every(key =>
+      Number.isFinite(current[key]) && Number.isFinite(target[key])) &&
+      current.cls <= target.cls && current.cap < target.cap &&
+      current.maxP <= target.maxP && current.maxLT <= target.maxLT;
+  }
+
+  function checkRouterUpgrades() {
+    if (!routerEnable.checked) return;
+    if (typeof S === 'undefined' || S !== routerGame) {
+      routerEnable.checked = false;
+      routerGame = undefined;
+      routerStatus.textContent = 'Router upgrades disabled: network changed.';
+      return;
+    }
+    const game = currentGame();
+    if (game.error || game.mode === 'puzzle' || (typeof pzOn === 'function' && pzOn())) return;
+    if (gameDialogOpen()) { routerStatus.textContent = 'Router upgrades waiting for manual work to close.'; return; }
+    if (typeof RG === 'undefined' || typeof techOk !== 'function' ||
+        typeof modelFits !== 'function' || typeof swapCost !== 'function' ||
+        typeof ACT === 'undefined' || typeof ACT.upRouter !== 'function' ||
+        typeof opsQuiet !== 'function' || typeof after !== 'function') {
+      routerStatus.textContent = 'Router upgrades unavailable in this game version.';
+      return;
+    }
+    try {
+      const target = settings.routerTarget, model = RG[target];
+      if (!model) return;
+      if (!techOk('rg', target, model.lvl)) {
+        routerStatus.textContent = `Waiting for ${model.n} to unlock.`;
+        return;
+      }
+      const cities = game.cities.filter(city => Object.hasOwn(game.pops, city.id));
+      let below = 0;
+      for (let checked = 0; checked < cities.length; checked++) {
+        routerCursor %= cities.length;
+        const city = cities[routerCursor++], pop = game.pops[city.id];
+        if (!routerBelowTarget(RG[pop.rgen || 0], model)) continue;
+        below++;
+        if (pop.rupDay === S.day || modelFits(city.id, target)) continue;
+        // swapCost includes all routers at this PoP and the native trade-in credit.
+        const cost = swapCost(city.id, target);
+        if (!canSpendAutomatically(cost)) continue;
+        performAutomaticAction(() => ACT.upRouter({ city: city.id, g: target }));
+        if (S !== routerGame || S.pops[city.id]?.rgen !== target || S.cash < settings.reserve) {
+          throw new Error('Router replacement did not complete as quoted.');
+        }
+        routerStatus.textContent = `Upgraded ${label(city)} to ${model.n} for ${money.format(cost)}.`;
+        return; // Progress one PoP per tick and recompute financials between swaps.
+      }
+      routerStatus.textContent = below ? `${below} sites below ${model.n}; waiting for funds, profit, cooldowns or site requirements.` :
+        'No routers below the selected target.';
+    } catch (_) {
+      routerEnable.checked = false;
+      routerStatus.textContent = 'Router upgrades stopped: purchase or quote failed. Review the game before enabling again.';
+    }
+  }
+
   function runAutomationCycle() {
     updateTransitControls();
+    syncRouterModels();
     if (autoBuy.checked && (typeof S === 'undefined' || S !== automatedGame)) {
       autoBuy.checked = false;
       automatedGame = undefined;
       linkSweep = undefined;
     }
     // Finish a complete existing-PoP link pass before expansion or IX spending.
-    if (!checkLinkMaintenance()) return;
+    const linksComplete = checkLinkMaintenance();
+    checkRouterUpgrades();
+    if (!linksComplete) return;
     checkAutomation();
     checkExchangeMaintenance();
   }
@@ -439,7 +527,7 @@
       // Keep a rotating cursor so the next tick continues beyond this batch.
       let purchases = 0;
       for (let checked = 0; checked < cities.length && purchases < 5; checked++) {
-        if (gameDialogOpen() || (settings.profitableOnly && !isProfitable())) break;
+        if (gameDialogOpen() || (!isProfitable())) break;
         exchangeCursor %= cities.length;
         if (maintainExchange(cities[exchangeCursor++])) purchases++;
       }
@@ -473,7 +561,7 @@
         automationStatus.textContent = 'Waiting until the game dialog or manual build is closed.';
         return;
       }
-      if (settings.profitableOnly && !isProfitable()) {
+      if (!isProfitable()) {
         automationStatus.textContent = `Waiting for positive monthly profit (revenue minus costs): ${description}.`;
         return;
       }
@@ -505,7 +593,11 @@
   }
 
   function updateTransitControls() {
-    cancelTransit.disabled = !canCancelTransit() || S.transit.length === 0;
+    const available = canCancelTransit();
+    cancelTransit.disabled = !available || S.transit.length === 0;
+    transitAvailability.textContent = !available ? 'Transit cancellation unavailable in this game version.' :
+      S.transit.length === 0 ? 'No transit connections to cancel.' :
+      `${S.transit.length} transit connections. Confirmation required.`;
   }
 
   function cancelAllTransit() {
@@ -566,9 +658,29 @@
     'background:#191328', 'color:#fff', 'font:14px/1.45 system-ui',
     'box-shadow:0 2px 12px #0006',
   ].join(';');
+  const controlsStyle = add(panel, 'style');
+  controlsStyle.textContent = `
+    #${rootId} button {
+      color: #fff !important; background: #493864 !important;
+      border: 1px solid #a494c4 !important; border-radius: 4px;
+      padding: 4px 8px; cursor: pointer; opacity: 1 !important;
+    }
+    #${rootId} button:disabled {
+      color: #c9c1d5 !important; background: #30283e !important;
+      border-color: #655773 !important; cursor: not-allowed;
+    }
+    #${rootId} select, #${rootId} input:not([type=checkbox]) {
+      color: #191328 !important; background: #fff !important;
+      border: 1px solid #a494c4 !important; border-radius: 4px; padding: 3px;
+    }
+    #${rootId} button:focus-visible, #${rootId} select:focus-visible,
+    #${rootId} input:focus-visible { outline: 2px solid #c4a8ff; outline-offset: 2px; }
+  `;
   add(panel, 'summary', 'Game Herder').style.cursor = 'pointer';
   const content = add(panel, 'div');
   content.style.width = 'min(300px, calc(100vw - 50px))';
+  content.style.maxHeight = '70vh';
+  content.style.overflowY = 'auto';
   const balance = add(content, 'p');
   balance.id = rootId + '-cash';
   const row = add(content, 'label', 'City ');
@@ -590,6 +702,8 @@
   cancelTransit.id = rootId + '-cancel-transit';
   cancelTransit.type = 'button';
   cancelTransit.addEventListener('click', cancelAllTransit);
+  const transitAvailability = add(content, 'small');
+  transitAvailability.id = rootId + '-transit-availability';
   const transitStatus = add(content, 'p');
   transitStatus.id = rootId + '-transit-status';
   transitStatus.setAttribute('aria-live', 'polite');
@@ -612,22 +726,57 @@
     option.value = value;
   }
   continentSelect.value = settings.continent;
-  const profitRow = add(content, 'p');
-  const profitLabel = add(profitRow, 'label');
-  const profitableOnly = add(profitLabel, 'input');
-  profitableOnly.type = 'checkbox';
-  profitableOnly.id = rootId + '-profitable-only';
-  profitableOnly.checked = settings.profitableOnly;
-  profitLabel.append(document.createTextNode(' Only take actions when the company is profitable'));
-  profitableOnly.addEventListener('change', () => {
-    settings.profitableOnly = profitableOnly.checked;
+  const connectionRow = add(content, 'p');
+  const connectionLabel = add(connectionRow, 'label', 'Land connections per PoP ');
+  const connectionSelect = add(connectionLabel, 'select');
+  connectionSelect.id = rootId + '-connection-target';
+  for (let count = 1; count <= 10; count++) {
+    const option = add(connectionSelect, 'option', String(count));
+    option.value = String(count);
+  }
+  connectionSelect.value = String(settings.connectionTarget);
+  connectionSelect.addEventListener('change', () => {
+    const count = Number(connectionSelect.value);
+    if (!validConnectionTarget(count)) { connectionSelect.value = String(settings.connectionTarget); return; }
+    settings.connectionTarget = count;
+    linkSweep = undefined;
     saveSettings();
+    if (!autoBuy.checked) checkLinkMaintenance();
   });
+  add(content, 'p', 'Automated purchases require positive monthly profit.');
   const autoLabel = add(content, 'label');
   const autoBuy = add(autoLabel, 'input');
   autoBuy.type = 'checkbox';
   autoBuy.id = rootId + '-auto-buy';
   autoLabel.append(document.createTextNode(' Automatically buy, connect and maintain PoPs'));
+  const routerRow = add(content, 'p');
+  const routerLabel = add(routerRow, 'label');
+  const routerEnable = add(routerLabel, 'input');
+  routerEnable.id = rootId + '-router-enable';
+  routerEnable.type = 'checkbox';
+  routerLabel.append(document.createTextNode(' Automatically upgrade routers to '));
+  const routerSelect = add(routerLabel, 'select');
+  routerSelect.id = rootId + '-router-target';
+  routerSelect.style.maxWidth = '100%';
+  const routerStatus = add(content, 'p');
+  routerStatus.id = rootId + '-router-status';
+  routerStatus.setAttribute('aria-live', 'polite');
+  add(content, 'small', 'Router replacements can briefly interrupt single-router sites.');
+  routerEnable.addEventListener('change', () => {
+    routerGame = typeof S === 'undefined' ? undefined : S;
+    routerCursor = 0;
+    routerStatus.textContent = routerEnable.checked ? 'Router upgrades enabled; checking on the next tick.' : 'Router upgrades disabled.';
+  });
+  routerSelect.addEventListener('change', () => {
+    const value = Number(routerSelect.value);
+    if (typeof RG === 'undefined' || !Number.isInteger(value) || !RG[value]) {
+      routerSelect.value = String(settings.routerTarget);
+      return;
+    }
+    settings.routerTarget = value;
+    routerCursor = 0;
+    saveSettings();
+  });
   const automationStatus = add(content, 'p');
   automationStatus.id = rootId + '-automation';
   automationStatus.setAttribute('aria-live', 'polite');
@@ -658,6 +807,7 @@
   let catalogue;
   function redraw() {
     updateTransitControls();
+    syncRouterModels();
     const game = currentGame();
     const cash = game.error ? 'Cash: unavailable' : `Cash: ${money.format(game.cash)}`;
     if (cash !== balance.textContent) balance.textContent = cash;
@@ -677,7 +827,7 @@
 
   // Keep the game's document-level keyboard shortcuts out of this input.
   for (const type of ['keydown', 'keyup', 'keypress']) {
-    for (const control of [input, reserveSelect, continentSelect, profitableOnly, autoBuy, cancelTransit]) {
+    for (const control of [input, reserveSelect, continentSelect, connectionSelect, autoBuy, cancelTransit, routerEnable, routerSelect]) {
       control.addEventListener(type, event => event.stopPropagation());
     }
   }
