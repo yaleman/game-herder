@@ -159,7 +159,13 @@ unlit, unfinished, out-of-reach or fully reserved dark fibre does not count.
 IX/PNI-only Internet reach does not satisfy the Direct/Indirect transit requirement.
 The scan checks configured access, not current congestion or guaranteed service.
 
-All modes, including YOLO, obey the cash reserve and built-in positive-profit rule.
+Broadband is an exception to the cash reserve in all modes, including YOLO. It
+requires positive monthly profit, cash above $0, and enough cash for the game's
+full launch price. It can spend below the reserve; other automated purchases
+continue to preserve the reserve.
 Existing broadband is preserved, manual game dialogs pause purchases, and unsupported
 modes (Puzzle, Architect and hyperscaler) are skipped. The status shows eligible
-and remaining sites, waits and launch failures. A failed launch disables the checkbox.
+and remaining sites, waits and launch failures. Cash waits identify the cheapest
+launch, its required balance and exact shortfall, explicitly stating that the
+reserve does not apply to broadband; profit
+and unavailable-quote blockers are reported separately. A failed launch disables the checkbox.

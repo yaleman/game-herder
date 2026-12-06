@@ -1356,8 +1356,8 @@ test('yolo broadband launches without transit or links while IX/PNI alone do not
   assert.deepEqual(app.broadbandLaunches, ['small']);
 });
 
-test('broadband always applies reserve and profit rules even in YOLO mode', () => {
-  const app = setup({ broadband: true, cash: 65399, owned: ['small'] }); // 15,400 + 50,000 reserve.
+test('broadband requires positive profit and the full launch cost even in YOLO mode', () => {
+  const app = setup({ broadband: true, cash: 15399, owned: ['small'] }); // Full native launch price is 15,400.
   enableBroadband(app, 'yolo');
   app.tick();
   assert.equal(app.broadbandLaunches.length, 0);
@@ -1368,7 +1368,7 @@ test('broadband always applies reserve and profit rules even in YOLO mode', () =
   app.context.R.revMo = 20000;
   app.tick();
   assert.deepEqual(app.broadbandLaunches, ['small']);
-  assert.equal(app.context.S.cash, 50000);
+  assert.equal(app.context.S.cash, 0);
 });
 
 test('broadband preference persists while auto-enable never resumes from storage', () => {
@@ -1423,4 +1423,59 @@ test('broadband failure disables its checkbox and does not retry', () => {
   assert.match(app.control('broadband-status').textContent, /stopped/);
   app.tick();
   assert.equal(app.broadbandLaunches.length, 0);
+});
+
+
+test('broadband ignores reserve when positive cash and profit cover the launch', () => {
+  const app = setup({ broadband: true, cash: 2950000, owned: ['small'],
+    saved: { reserve: 5000000 }, transit: [{ city: 'small' }] });
+  enableBroadband(app);
+  app.tick();
+  assert.deepEqual(app.broadbandLaunches, ['small']);
+  assert.equal(app.context.S.cash, 2934600);
+  assert.equal(app.control('broadband-enable').checked, true);
+});
+
+test('broadband cash wait reports only launch cost rather than adding the reserve', () => {
+  const app = setup({ broadband: true, cash: 10000, owned: ['small'],
+    saved: { reserve: 5000000 }, transit: [{ city: 'small' }] });
+  enableBroadband(app);
+  app.tick();
+  const message = app.control('broadband-status').textContent;
+  assert.match(message, /costs \$15,400/);
+  assert.match(message, /cash reserve does not apply/);
+  assert.match(message, /Need \$15,400 total cash; have \$10,000 \(\$5,400 short\)/);
+  assert.equal(app.broadbandLaunches.length, 0);
+});
+
+test('broadband wait distinguishes losses from missing quotes', () => {
+  const app = setup({ broadband: true, cash: 1e8, owned: ['small'] });
+  enableBroadband(app, 'yolo');
+  app.context.R.revMo = 0;
+  app.tick();
+  assert.match(app.control('broadband-status').textContent, /Monthly profit must be positive/);
+  assert.doesNotMatch(app.control('broadband-status').textContent, /short\)/);
+  app.context.R.revMo = 20000;
+  app.context.bbCost = () => NaN;
+  app.tick();
+  assert.match(app.control('broadband-status').textContent, /1 launch quotes unavailable/);
+  assert.doesNotMatch(app.control('broadband-status').textContent, /Monthly profit must be positive/);
+});
+
+
+test('broadband requires cash strictly above zero even for a zero-cost quote', () => {
+  for (const cash of [0, -1]) {
+    const app = setup({ broadband: true, cash, owned: ['small'] });
+    app.context.bbCost = () => 0;
+    enableBroadband(app, 'yolo');
+    app.tick();
+    assert.equal(app.broadbandLaunches.length, 0);
+    assert.match(app.control('broadband-status').textContent, /above \$0/);
+  }
+});
+
+test('other automated purchases continue preserving the reserve', () => {
+  const app = setup({ cash: 1e6, saved: { reserve: 5000000 } });
+  app.enable();
+  assert.equal(app.purchases.length, 0);
 });

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.2.9
+// @version      0.2.10
 // @description  Check cash and PoPs, and optionally buy PoPs while keeping a cash reserve.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
@@ -514,6 +514,14 @@
 
   let broadbandGame;
   let broadbandCursor = 0;
+  function canLaunchBroadband(cost) {
+    const game = currentGame();
+    // Broadband is the deliberate exception to the reserve: only require positive
+    // profit/cash and enough funds for the game's full launch price.
+    return !game.error && game.cash > 0 && isProfitable() &&
+      Number.isFinite(cost) && cost >= 0 && game.cash >= cost;
+  }
+
   function checkBroadband() {
     if (!broadbandEnable.checked) return;
     if (typeof S === 'undefined' || S !== broadbandGame) {
@@ -540,24 +548,41 @@
       const cities = game.cities.filter(city => Object.hasOwn(game.pops, city.id) && !game.pops[city.id].bb);
       if (!cities.length) { broadbandStatus.textContent = 'All owned PoPs already have broadband.'; return; }
       const reachable = transitReachIgnoringOutages();
-      let eligible = 0;
+      let eligible = 0, unavailableQuotes = 0;
+      let cheapest;
       for (let checked = 0; checked < cities.length; checked++) {
         broadbandCursor %= cities.length;
         const city = cities[broadbandCursor++];
         if (settings.broadbandAccess !== BroadbandAccess.Yolo && !reachable.has(city.id)) continue;
         eligible++;
         const cost = bbCost(city.id);
-        if (!canSpendAutomatically(cost)) continue;
+        if (!Number.isFinite(cost) || cost < 0) { unavailableQuotes++; continue; }
+        if (!cheapest || cost < cheapest.cost) cheapest = { city, cost };
+        if (!canLaunchBroadband(cost)) continue;
         performAutomaticAction(() => ACT.launchBB({ city: city.id }));
-        if (S !== broadbandGame || !S.pops[city.id]?.bb || S.cash < settings.reserve) {
+        if (S !== broadbandGame || !S.pops[city.id]?.bb || (!Number.isFinite(S.cash) || S.cash < 0)) {
           throw new Error('Broadband launch did not complete as quoted.');
         }
         broadbandStatus.textContent = `Enabled broadband in ${label(city)} for ${money.format(cost)}. Scanned owned PoPs without broadband; ${cities.length - 1} remaining.`;
         return;
       }
       const mode = broadbandModes.find(entry => entry.value === settings.broadbandAccess).label;
-      broadbandStatus.textContent = `${cities.length} owned PoPs without broadband; ${eligible} eligible in ${mode} mode. ` +
-        (eligible ? 'Waiting for funds, positive profit or an available quote.' : 'Waiting for qualifying transit access.');
+      const summary = `${cities.length} owned PoPs without broadband; ${eligible} eligible in ${mode} mode. `;
+      if (!eligible) {
+        broadbandStatus.textContent = summary + 'Waiting for qualifying transit access.';
+        return;
+      }
+      const reasons = [];
+      if (!isProfitable()) reasons.push('Monthly profit must be positive before automated buying');
+      if (cheapest) {
+        const required = cheapest.cost;
+        reasons.push(`Cheapest launch: ${label(cheapest.city)} costs ${money.format(cheapest.cost)}; the cash reserve does not apply to broadband`);
+        if (S.cash < required) reasons.push(`Need ${money.format(required)} total cash; have ${money.format(S.cash)} (${money.format(required - S.cash)} short)`);
+      }
+      if (S.cash <= 0) reasons.push('Cash balance must be above $0 to enable broadband');
+      if (unavailableQuotes) reasons.push(`${unavailableQuotes} launch quotes unavailable`);
+      broadbandStatus.textContent = summary + reasons.join('. ') + '.';
+
     } catch (_) {
       broadbandEnable.checked = false;
       broadbandStatus.textContent = 'Broadband automation stopped: launch or quote failed. Review the game before enabling again.';
