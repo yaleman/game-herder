@@ -127,3 +127,39 @@ Replacement uses the normal game action and preserves your open site and tab.
 Single-router sites may briefly go offline during replacement; multi-router sites
 use the game's normal rolling replacement behavior. A failed replacement stops
 this checkbox and reports the failure. Manual dialogs pause router purchases.
+
+
+### Reading link progress
+
+The panel shows monthly profit and whether its built-in spending guard is paused.
+The land-link status identifies when automation is off, when the target is met,
+and scan progress (owned PoPs checked and links ordered). Skips are counted
+separately for existing pairs, sea routes, game restrictions and unavailable quotes.
+Cash waits show the cheapest waiting route and its full required cash balance,
+including your reserve. A separate **Last link order** line survives idle scans;
+construction time is shown when available, and it reminds you that optical
+channels still need to be installed before the dark fibre can carry traffic.
+
+
+### Automatic broadband
+
+**Automatically enable broadband — transit access** has an independent checkbox
+and a **Direct / Indirect / YOLO** dropdown. Direct is the default; the selected
+mode is saved, while automatic purchases start off on reload and stop when a
+different network is loaded. Each tick scans owned PoPs without broadband and
+launches at most one eligible site using the game's normal action and quote.
+
+- **Direct:** requires a transit connection at that PoP.
+- **Indirect:** also accepts a path through your network to an owned PoP with transit.
+- **YOLO:** does not require transit or a network path.
+
+These checks intentionally ignore temporary site, transit and link outages.
+Indirect paths still require completed links with configured usable capacity:
+unlit, unfinished, out-of-reach or fully reserved dark fibre does not count.
+IX/PNI-only Internet reach does not satisfy the Direct/Indirect transit requirement.
+The scan checks configured access, not current congestion or guaranteed service.
+
+All modes, including YOLO, obey the cash reserve and built-in positive-profit rule.
+Existing broadband is preserved, manual game dialogs pause purchases, and unsupported
+modes (Puzzle, Architect and hyperscaler) are skipped. The status shows eligible
+and remaining sites, waits and launch failures. A failed launch disables the checkbox.

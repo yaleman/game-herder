@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.2.8
+// @version      0.2.9
 // @description  Check cash and PoPs, and optionally buy PoPs while keeping a cash reserve.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
@@ -82,10 +82,18 @@
   const continents = [['', 'Any continent'], ['AF', 'Africa'], ['AS', 'Asia'],
     ['EU', 'Europe'], ['AM', 'North America'], ['OC', 'Oceania'], ['SA', 'South America']];
   const validConnectionTarget = value => Number.isInteger(value) && value >= 1 && value <= 10;
+  const BroadbandAccess = Object.freeze({ Direct: Symbol('Direct'), Indirect: Symbol('Indirect'), Yolo: Symbol('Yolo') });
+  const broadbandModes = [
+    { value: BroadbandAccess.Direct, key: 'direct', label: 'Direct' },
+    { value: BroadbandAccess.Indirect, key: 'indirect', label: 'Indirect' },
+    { value: BroadbandAccess.Yolo, key: 'yolo', label: 'YOLO' },
+  ];
   const settingsKey = 'game-herder-tubes-settings';
-  let settings = { reserve: 50e3, continent: '', connectionTarget: 3, routerTarget: null };
+  let settings = { reserve: 50e3, continent: '', connectionTarget: 3, routerTarget: null, broadbandAccess: BroadbandAccess.Direct };
   try {
     const saved = JSON.parse(localStorage.getItem(settingsKey));
+    const access = broadbandModes.find(mode => mode.key === saved?.broadbandAccess);
+    if (access) settings.broadbandAccess = access.value;
     if (Number.isInteger(saved?.routerTarget) && saved.routerTarget >= 0) settings.routerTarget = saved.routerTarget;
     if (validConnectionTarget(saved?.connectionTarget)) settings.connectionTarget = saved.connectionTarget;
     if (saved?.continent === 'NA') saved.continent = 'AM';
@@ -96,7 +104,8 @@
   let automatedGame;
   let automationError;
   const saveSettings = () => {
-    try { localStorage.setItem(settingsKey, JSON.stringify(settings)); } catch (_) { /* Optional. */ }
+    try { localStorage.setItem(settingsKey, JSON.stringify({ ...settings,
+      broadbandAccess: broadbandModes.find(mode => mode.value === settings.broadbandAccess).key })); } catch (_) { /* Optional. */ }
   };
 
   function nextPurchase(game) {
@@ -239,7 +248,33 @@
       typeof AMP_COST !== 'undefined';
   }
 
-  function connectNearby(city, { limit = settings.connectionTarget, onBuilt = () => {}, deferExchanges = false } = {}) {
+  class LinkScanResults {
+    constructor() {
+      this.considered = 0; this.existing = 0; this.sea = 0; this.forbidden = 0; this.invalidQuote = 0;
+      this.cash = 0; this.profit = 0; this.manual = 0;
+      this.nextRoute = null;
+    }
+    merge(other) {
+      for (const key of ['considered', 'existing', 'sea', 'forbidden', 'invalidQuote', 'cash', 'profit', 'manual']) this[key] += other[key];
+      if (other.nextRoute && (!this.nextRoute || other.nextRoute.required < this.nextRoute.required)) this.nextRoute = other.nextRoute;
+    }
+    describe() {
+      const reasons = [];
+      if (this.existing) reasons.push(`${this.existing} already-linked pairs`);
+      if (this.sea) reasons.push(`${this.sea} sea routes`);
+      if (this.forbidden) reasons.push(`${this.forbidden} routes forbidden by the game`);
+      if (this.invalidQuote) reasons.push(`${this.invalidQuote} unavailable quotes`);
+      if (this.cash) reasons.push(`${this.cash} routes waiting for cash`);
+      if (this.profit) reasons.push('buying paused until monthly profit is positive');
+      if (this.manual) reasons.push('waiting for the game dialog or manual build to close');
+      let message = reasons.length ? reasons.join('; ') + '.' : this.considered ?
+        'All considered candidate routes were ordered.' : 'No candidate routes in the nearest-city shortlist.';
+      if (this.nextRoute) message += ` Cheapest waiting route: ${this.nextRoute.name}; need ${money.format(this.nextRoute.required)} cash including the reserve.`;
+      return message;
+    }
+  }
+
+  function connectNearby(city, { limit = settings.connectionTarget, onBuilt = () => {}, onReport = () => {}, deferExchanges = false } = {}) {
     const needed = Math.min(limit, settings.connectionTarget - landNeighbours(city).size);
     if (needed <= 0) return `Already linked to at least ${settings.connectionTarget} distinct cities over land fibre.`;
     if (!landBuildingAvailable()) return 'Land fibre building unavailable in this game version.';
@@ -258,20 +293,32 @@
     }
     nearby.sort((a, b) => a.km - b.km || a.city.name.localeCompare(b.city.name));
     const built = [];
+    const report = new LinkScanResults();
     const newEndpoints = [];
     for (const candidate of nearby.slice(0, shortlistSize)) {
-      if (built.length >= needed || gameDialogOpen()) break;
+      if (built.length >= needed) break;
+      if (gameDialogOpen()) { report.manual++; break; }
       const destination = candidate.city.id;
-      if (isSub(city, destination) || !dfAllowed(city, destination) ||
-          S.links.some(link => (link.a === city && link.b === destination) ||
-            (link.b === city && link.a === destination))) continue;
+      report.considered++;
+      if (S.links.some(link => (link.a === city && link.b === destination) ||
+          (link.b === city && link.a === destination))) { report.existing++; continue; }
+      if (isSub(city, destination)) { report.sea++; continue; }
+      if (!dfAllowed(city, destination)) { report.forbidden++; continue; }
       // The native action also creates the destination PoP and applies standard routers.
       const remote = !Object.hasOwn(S.pops, destination);
       const components = [digCost(candidate.km), sysCost(system),
         ampCount(candidate.km) * AMP_COST, remote ? newPopCost(destination) : 0];
-      if (components.some(cost => !Number.isFinite(cost) || cost < 0)) continue;
+      if (components.some(cost => !Number.isFinite(cost) || cost < 0)) { report.invalidQuote++; continue; }
       const cost = components.reduce((total, value) => total + value, 0);
-      if (!canSpendAutomatically(cost)) continue;
+      if (!canSpendAutomatically(cost)) {
+        if (!isProfitable()) report.profit++;
+        else {
+          report.cash++;
+          const route = { name: `${city.toUpperCase()} → ${label(candidate.city)}`, required: cost + settings.reserve };
+          if (!report.nextRoute || route.required < report.nextRoute.required) report.nextRoute = route;
+        }
+        continue;
+      }
       const existing = new Set(S.links.map(link => link.id));
       performAutomaticAction(() => withBuildSettings(() => {
         UI.pending = { a: city, b: destination };
@@ -285,6 +332,8 @@
           !Object.hasOwn(S.pops, destination) || S.cash < settings.reserve) {
         throw new Error('Land fibre build did not complete as quoted.');
       }
+      const ready = Number.isFinite(link.ready) && link.ready > S.day ? ` Ready in ${link.ready - S.day} game days.` : '';
+      linkActivity.textContent = `Last link order: ${city.toUpperCase()} → ${label(candidate.city)} for ${money.format(cost)} using ${specification.n}.${ready} Optical channels still need to be installed.`;
       built.push(candidate.city.name);
       onBuilt();
       // Equip newly created endpoints, without recursively building more links.
@@ -293,9 +342,10 @@
         newEndpoints.push(destination);
       }
     }
+    onReport(report);
     if (!deferExchanges) for (const destination of newEndpoints) foundExchange(destination);
     return built.length ? `Ordered land fibre to ${built.join(', ')} using ${specification.n}.` :
-      `No affordable new land links among the ${shortlistSize} closest cities.`;
+      `No link ordered among the ${shortlistSize} closest cities: ${report.describe()}`;
   }
 
   let linkSweep;
@@ -306,8 +356,8 @@
     const missing = cities.filter(city => landNeighbours(city.id).size < settings.connectionTarget).length;
     linkStatus.textContent = `Land-link scan: ${missing} of ${cities.length} owned PoPs need links to ${settings.connectionTarget} distinct cities.`;
     // Startup performs this read-only check even before the master checkbox is enabled.
-    if (!autoBuy.checked) return true;
-    if (!missing) { linkSweep = undefined; return true; }
+    if (!autoBuy.checked) { linkStatus.textContent += ' Automation is off; enable PoP automation to buy links.'; return true; }
+    if (!missing) { linkSweep = undefined; linkStatus.textContent += ' Target met; no link orders needed.'; return true; }
     if (!landBuildingAvailable()) {
       linkStatus.textContent = 'Land-link scan unavailable in this game version.';
       return true;
@@ -321,20 +371,22 @@
     }
     try {
       if (!linkSweep || linkSweep.game !== S) {
-        linkSweep = { game: S, cities: cities.map(city => city.id), index: 0 };
+        linkSweep = { game: S, cities: cities.map(city => city.id), index: 0, report: new LinkScanResults(), orders: 0 };
       }
       let orders = 0, attempted = 0;
       while (linkSweep.index < linkSweep.cities.length && orders < 5 && attempted < 20) {
-        if (gameDialogOpen() || (!isProfitable())) return false;
+        if (gameDialogOpen()) { linkSweep.report.manual++; break; }
+        if (!isProfitable()) { linkSweep.report.profit++; break; }
         const city = linkSweep.cities[linkSweep.index++];
         if (!Object.hasOwn(S.pops, city) || landNeighbours(city).size >= settings.connectionTarget) continue;
         attempted++;
         const message = connectNearby(city, { limit: 5 - orders,
-          onBuilt: () => { orders++; }, deferExchanges: true });
+          onBuilt: () => { orders++; linkSweep.orders++; }, onReport: report => linkSweep.report.merge(report), deferExchanges: true });
         linkStatus.textContent = `${city.toUpperCase()}: ${message}`;
       }
-      if (orders) linkStatus.textContent = `Land-link scan: ordered ${orders} links this cycle.`;
+      linkStatus.textContent = `Land-link scan: checked ${linkSweep.index}/${linkSweep.cities.length} owned PoPs; target ${settings.connectionTarget} neighbours per site; ${linkSweep.orders} links ordered this pass. ${linkSweep.report.describe()}`;
       if (linkSweep.index < linkSweep.cities.length) return false;
+      linkStatus.textContent += ' Pass complete; checking again next cycle.';
       linkSweep = undefined;
       return true;
     } catch (_) {
@@ -427,8 +479,94 @@
     }
   }
 
+  function configuredLinkCapacity(link) {
+    // Deliberately ignore temporary cuts, equipment failures and site outages.
+    // Construction and missing/unsuitable optics are not outages: they are not usable paths.
+    if (link.ready > S.day) return 0;
+    if (link.kind === 'wave') return typeof LT !== 'undefined' ? LT[link.tier]?.g || 0 : 0;
+    if (link.kind === 'vxc') return typeof VXC !== 'undefined' ? VXC[link.vt]?.g || 0 : 0;
+    if (link.kind !== 'df' || typeof optG !== 'function' || typeof mwG !== 'function') return 0;
+    try {
+      const capacity = (link.ch || []).reduce((sum, optic) => sum + optG(optic, link), 0) - mwG(link);
+      return Number.isFinite(capacity) ? Math.max(0, capacity) : 0;
+    } catch (_) { return 0; }
+  }
+
+  function transitReachIgnoringOutages() {
+    const direct = new Set((S.transit || []).filter(connection =>
+      Object.hasOwn(S.pops, connection.city)).map(connection => connection.city));
+    const reachable = new Set(direct);
+    if (settings.broadbandAccess !== BroadbandAccess.Indirect) return reachable;
+    const adjacency = new Map();
+    for (const link of S.links || []) {
+      if (!(configuredLinkCapacity(link) > 0)) continue;
+      if (!adjacency.has(link.a)) adjacency.set(link.a, []);
+      if (!adjacency.has(link.b)) adjacency.set(link.b, []);
+      adjacency.get(link.a).push(link.b);
+      adjacency.get(link.b).push(link.a);
+    }
+    const queue = [...reachable];
+    for (let i = 0; i < queue.length; i++) for (const city of adjacency.get(queue[i]) || []) {
+      if (!reachable.has(city)) { reachable.add(city); queue.push(city); }
+    }
+    return reachable;
+  }
+
+  let broadbandGame;
+  let broadbandCursor = 0;
+  function checkBroadband() {
+    if (!broadbandEnable.checked) return;
+    if (typeof S === 'undefined' || S !== broadbandGame) {
+      broadbandEnable.checked = false;
+      broadbandGame = undefined;
+      broadbandStatus.textContent = 'Broadband automation disabled: network changed.';
+      return;
+    }
+    const game = currentGame();
+    if (game.error) { broadbandStatus.textContent = game.error; return; }
+    if (game.mode === 'puzzle' || (typeof pzOn === 'function' && pzOn()) ||
+        (typeof hyper === 'function' && hyper())) {
+      broadbandStatus.textContent = 'Broadband automation unavailable in this game mode.';
+      return;
+    }
+    if (gameDialogOpen()) { broadbandStatus.textContent = 'Broadband waiting for manual work to close.'; return; }
+    if (typeof ACT === 'undefined' || typeof ACT.launchBB !== 'function' ||
+        typeof bbCost !== 'function' || typeof opsQuiet !== 'function' || typeof after !== 'function' ||
+        (settings.broadbandAccess !== BroadbandAccess.Yolo && !Array.isArray(S.transit))) {
+      broadbandStatus.textContent = 'Broadband automation unavailable in this game version.';
+      return;
+    }
+    try {
+      const cities = game.cities.filter(city => Object.hasOwn(game.pops, city.id) && !game.pops[city.id].bb);
+      if (!cities.length) { broadbandStatus.textContent = 'All owned PoPs already have broadband.'; return; }
+      const reachable = transitReachIgnoringOutages();
+      let eligible = 0;
+      for (let checked = 0; checked < cities.length; checked++) {
+        broadbandCursor %= cities.length;
+        const city = cities[broadbandCursor++];
+        if (settings.broadbandAccess !== BroadbandAccess.Yolo && !reachable.has(city.id)) continue;
+        eligible++;
+        const cost = bbCost(city.id);
+        if (!canSpendAutomatically(cost)) continue;
+        performAutomaticAction(() => ACT.launchBB({ city: city.id }));
+        if (S !== broadbandGame || !S.pops[city.id]?.bb || S.cash < settings.reserve) {
+          throw new Error('Broadband launch did not complete as quoted.');
+        }
+        broadbandStatus.textContent = `Enabled broadband in ${label(city)} for ${money.format(cost)}. Scanned owned PoPs without broadband; ${cities.length - 1} remaining.`;
+        return;
+      }
+      const mode = broadbandModes.find(entry => entry.value === settings.broadbandAccess).label;
+      broadbandStatus.textContent = `${cities.length} owned PoPs without broadband; ${eligible} eligible in ${mode} mode. ` +
+        (eligible ? 'Waiting for funds, positive profit or an available quote.' : 'Waiting for qualifying transit access.');
+    } catch (_) {
+      broadbandEnable.checked = false;
+      broadbandStatus.textContent = 'Broadband automation stopped: launch or quote failed. Review the game before enabling again.';
+    }
+  }
+
   function runAutomationCycle() {
     updateTransitControls();
+    updateProfitStatus();
     syncRouterModels();
     if (autoBuy.checked && (typeof S === 'undefined' || S !== automatedGame)) {
       autoBuy.checked = false;
@@ -438,6 +576,7 @@
     // Finish a complete existing-PoP link pass before expansion or IX spending.
     const linksComplete = checkLinkMaintenance();
     checkRouterUpgrades();
+    checkBroadband();
     if (!linksComplete) return;
     checkAutomation();
     checkExchangeMaintenance();
@@ -592,6 +731,12 @@
       typeof opsQuiet === 'function' && typeof after === 'function' && typeof confirm === 'function';
   }
 
+  function updateProfitStatus() {
+    profitStatus.textContent = typeof R !== 'undefined' && R && Number.isFinite(R.revMo) && Number.isFinite(R.costMo) ?
+      `Monthly profit: ${money.format(R.revMo - R.costMo)}. Automated buying ${isProfitable() ? 'allowed' : 'paused until positive'}.` :
+      'Monthly profit unavailable. Automated buying paused.';
+  }
+
   function updateTransitControls() {
     const available = canCancelTransit();
     cancelTransit.disabled = !available || S.transit.length === 0;
@@ -743,7 +888,8 @@
     saveSettings();
     if (!autoBuy.checked) checkLinkMaintenance();
   });
-  add(content, 'p', 'Automated purchases require positive monthly profit.');
+  const profitStatus = add(content, 'p');
+  profitStatus.id = rootId + '-profit-status';
   const autoLabel = add(content, 'label');
   const autoBuy = add(autoLabel, 'input');
   autoBuy.type = 'checkbox';
@@ -777,9 +923,40 @@
     routerCursor = 0;
     saveSettings();
   });
+  const broadbandRow = add(content, 'p');
+  const broadbandLabel = add(broadbandRow, 'label');
+  const broadbandEnable = add(broadbandLabel, 'input');
+  broadbandEnable.type = 'checkbox';
+  broadbandEnable.id = rootId + '-broadband-enable';
+  broadbandLabel.append(document.createTextNode(' Automatically enable broadband — transit access '));
+  const broadbandSelect = add(broadbandLabel, 'select');
+  broadbandSelect.id = rootId + '-broadband-access';
+  for (const mode of broadbandModes) {
+    const option = add(broadbandSelect, 'option', mode.label);
+    option.value = mode.key;
+  }
+  broadbandSelect.value = broadbandModes.find(mode => mode.value === settings.broadbandAccess).key;
+  const broadbandStatus = add(content, 'p', 'Broadband automation disabled. Temporary outages are ignored for transit access.');
+  broadbandStatus.id = rootId + '-broadband-status';
+  broadbandStatus.setAttribute('aria-live', 'polite');
+  broadbandEnable.addEventListener('change', () => {
+    broadbandGame = typeof S === 'undefined' ? undefined : S;
+    broadbandCursor = 0;
+    broadbandStatus.textContent = broadbandEnable.checked ? 'Broadband enabled; scanning on the next tick.' : 'Broadband automation disabled.';
+  });
+  broadbandSelect.addEventListener('change', () => {
+    const mode = broadbandModes.find(entry => entry.key === broadbandSelect.value);
+    if (!mode) { broadbandSelect.value = broadbandModes.find(entry => entry.value === settings.broadbandAccess).key; return; }
+    settings.broadbandAccess = mode.value;
+    broadbandCursor = 0;
+    saveSettings();
+  });
   const automationStatus = add(content, 'p');
   automationStatus.id = rootId + '-automation';
   automationStatus.setAttribute('aria-live', 'polite');
+  const linkActivity = add(content, 'p');
+  linkActivity.id = rootId + '-last-link';
+  linkActivity.textContent = 'No link orders made by Herder this session.';
   const linkStatus = add(content, 'p');
   linkStatus.id = rootId + '-link-status';
   linkStatus.setAttribute('aria-live', 'polite');
@@ -807,6 +984,7 @@
   let catalogue;
   function redraw() {
     updateTransitControls();
+    updateProfitStatus();
     syncRouterModels();
     const game = currentGame();
     const cash = game.error ? 'Cash: unavailable' : `Cash: ${money.format(game.cash)}`;
@@ -827,7 +1005,7 @@
 
   // Keep the game's document-level keyboard shortcuts out of this input.
   for (const type of ['keydown', 'keyup', 'keypress']) {
-    for (const control of [input, reserveSelect, continentSelect, connectionSelect, autoBuy, cancelTransit, routerEnable, routerSelect]) {
+    for (const control of [input, reserveSelect, continentSelect, connectionSelect, autoBuy, cancelTransit, routerEnable, routerSelect, broadbandEnable, broadbandSelect]) {
       control.addEventListener(type, event => event.stopPropagation());
     }
   }

@@ -6,7 +6,7 @@ const path = require('node:path');
 
 const script = fs.readFileSync(path.join(__dirname, '../series-of-tubes.user.js'), 'utf8');
 
-function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, ix = false, resilience = false, fibre = false, maintenance = false, owned = [], transit = [], routers = false } = {}) {
+function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, ix = false, resilience = false, fibre = false, maintenance = false, owned = [], transit = [], routers = false, broadband = false } = {}) {
   const elements = new Map();
   class Element {
     constructor(tag) {
@@ -34,6 +34,7 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
   const fibreOrders = [];
   const ixPorts = [];
   const routerUpgrades = [];
+  const broadbandLaunches = [];
   let tick;
   const context = vm.createContext({
     document: {
@@ -192,6 +193,20 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
       context.after();
     };
   }
+  if (broadband) {
+    context.hyper = () => false;
+    context.LT = [{ g: 1000 }];
+    context.VXC = [{ g: 1000 }];
+    context.optG = optic => optic === 'lit' ? 400 : 0;
+    context.mwG = link => link.reserved || 0;
+    context.bbCost = id => 15000 + context.CITIES.find(c => c.id === id).P * 20;
+    context.ACT.launchBB = ({ city }) => {
+      broadbandLaunches.push(city);
+      context.S.cash -= context.bbCost(city);
+      context.S.pops[city].bb = { d: 8 };
+      context.after();
+    };
+  }
   context.ACT.cancelTransit = ({ id, ok }) => {
     assert.equal(ok, true);
     context.S.transit = context.S.transit.filter(connection => connection.id !== id);
@@ -202,7 +217,7 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
   vm.runInContext(script, context);
   const control = suffix => elements.get(`game-herder-tubes-${suffix}`);
   const enable = () => { control('auto-buy').checked = true; control('auto-buy').listeners.change(); };
-  return { context, purchases, exchanges, upgrades, renderedViews, fibreOrders, ixPorts, routerUpgrades, control, enable, tick: () => tick(), storage };
+  return { context, purchases, exchanges, upgrades, renderedViews, fibreOrders, ixPorts, routerUpgrades, broadbandLaunches, control, enable, tick: () => tick(), storage };
 }
 
 test('reserve choices and default; purchases require opt-in and checkbox stops them', () => {
@@ -1205,4 +1220,207 @@ test('built-in profit rule blocks IX maintenance despite a saved opt-out', () =>
   app.context.R.revMo = 20000;
   app.tick();
   assert.equal(app.ixPorts.length, 1);
+});
+
+
+test('link status explicitly says when automation is off and when the target is met', () => {
+  const app = fibreSetup({ cash: 50000, owned: ['origin', 'n1'], saved: { connectionTarget: 1 } });
+  assert.match(app.control('link-status').textContent, /Automation is off/);
+  app.context.S.links.push({ id: 'one', a: 'origin', b: 'n1', kind: 'df', sub: false });
+  app.enable();
+  assert.match(app.control('link-status').textContent, /Target met; no link orders needed/);
+  assert.equal(app.fibreOrders.length, 0);
+});
+
+test('link scan reports distinct existing, sea, forbidden and cash blockers with a required balance', () => {
+  const app = fibreSetup({ cash: 50000, owned: ['origin', 'n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7'] });
+  app.context.CITIES[1].sea = true;
+  app.context.CITIES[2].blocked = true;
+  app.context.S.links.push({ id: 'wave', a: 'origin', b: 'n3', kind: 'wave' });
+  app.enable();
+  const message = app.control('link-status').textContent;
+  assert.match(message, /checked \d+\/8/);
+  assert.match(message, /already-linked pairs/);
+  assert.match(message, /sea routes/);
+  assert.match(message, /forbidden by the game/);
+  assert.match(message, /waiting for cash/);
+  assert.match(message, /Cheapest waiting route:.*need \$[\d,]+ cash including the reserve/);
+  assert.equal(app.fibreOrders.length, 0);
+});
+
+test('last successful link order remains visible after a later idle scan', () => {
+  const app = fibreSetup({ cash: 328000 });
+  app.enable();
+  const last = app.control('last-link').textContent;
+  assert.match(last, /Last link order: ORIGIN.*Neighbour 1/);
+  assert.match(last, /\$178,000/);
+  assert.match(last, /Optical channels still need to be installed/);
+  app.tick();
+  assert.equal(app.control('last-link').textContent, last);
+});
+
+test('profit readout explains loss and unavailable financial data without changing the rule', () => {
+  const app = setup();
+  app.context.R.revMo = 5000;
+  app.tick();
+  assert.match(app.control('profit-status').textContent, /-\$5,000/);
+  assert.match(app.control('profit-status').textContent, /paused until positive/);
+  delete app.context.R;
+  app.tick();
+  assert.match(app.control('profit-status').textContent, /unavailable.*paused/);
+});
+
+test('successful link pass does not claim that all candidates were blocked', () => {
+  const app = fibreSetup();
+  app.enable();
+  assert.match(app.control('last-link').textContent, /Last link order/);
+  assert.doesNotMatch(app.control('link-status').textContent, /No eligible new routes/);
+});
+
+
+function enableBroadband(app, mode = 'direct') {
+  app.control('broadband-access').change(mode);
+  app.control('broadband-enable').checked = true;
+  app.control('broadband-enable').listeners.change();
+}
+
+test('broadband dropdown offers direct/indirect/yolo and starts off with direct selected', () => {
+  const app = setup({ broadband: true, owned: ['small'], transit: [{ city: 'small' }] });
+  assert.equal(app.control('broadband-enable').checked, false);
+  assert.equal(app.control('broadband-access').value, 'direct');
+  assert.deepEqual(app.control('broadband-access').children.map(c => c.value), ['direct', 'indirect', 'yolo']);
+  app.tick();
+  assert.equal(app.broadbandLaunches.length, 0);
+});
+
+test('direct broadband only launches owned sites with local transit and no existing broadband', () => {
+  const app = setup({ broadband: true, cash: 1e6, owned: ['small', 'zulu'],
+    transit: [{ city: 'small' }, { city: 'alpha' }] });
+  enableBroadband(app);
+  assert.equal(app.broadbandLaunches.length, 0);
+  app.tick();
+  assert.deepEqual(app.broadbandLaunches, ['small']);
+  app.tick();
+  assert.deepEqual(app.broadbandLaunches, ['small']);
+  assert.equal(Object.hasOwn(app.context.S.pops, 'alpha'), false);
+});
+
+test('indirect broadband discovers multi-hop transit paths ignoring temporary site and link outages', () => {
+  const app = setup({ broadband: true, cash: 1e6, owned: ['small', 'zulu', 'alpha'],
+    transit: [{ city: 'alpha', down: 9999 }] });
+  for (const pop of Object.values(app.context.S.pops)) pop.down = 9999;
+  app.context.S.links.push({ id: 'one', a: 'small', b: 'zulu', kind: 'wave', tier: 0, cut: 9999 });
+  app.context.S.links.push({ id: 'two', a: 'alpha', b: 'zulu', kind: 'df', ch: ['lit'], ready: 10,
+    cut: 9999, eqDown: 9999, chFail: { until: 9999 } });
+  enableBroadband(app, 'indirect');
+  app.tick();
+  assert.deepEqual(app.broadbandLaunches, ['small']);
+  app.tick(); app.tick();
+  assert.deepEqual(new Set(app.broadbandLaunches), new Set(['small', 'zulu', 'alpha']));
+});
+
+test('direct mode does not accept indirect access but indirect includes local transit', () => {
+  const app = setup({ broadband: true, cash: 1e6, owned: ['small', 'alpha'], transit: [{ city: 'alpha' }] });
+  app.context.S.links.push({ id: 'one', a: 'small', b: 'alpha', kind: 'vxc', vt: 0 });
+  enableBroadband(app, 'direct');
+  app.tick();
+  assert.deepEqual(app.broadbandLaunches, ['alpha']);
+  app.control('broadband-access').change('indirect');
+  app.tick();
+  assert.deepEqual(app.broadbandLaunches, ['alpha', 'small']);
+});
+
+test('unfinished, unlit, out-of-reach or fully reserved fibre does not provide indirect transit', () => {
+  for (const spec of [
+    { ch: ['lit'], ready: 101 }, { ch: [], ready: 10 }, { ch: ['too-short'], ready: 10 },
+    { ch: ['lit'], ready: 10, reserved: 400 },
+  ]) {
+    const app = setup({ broadband: true, cash: 1e6, owned: ['small', 'alpha'], transit: [{ city: 'alpha' }] });
+    app.context.S.pops.alpha.bb = { d: 8 };
+    app.context.S.links.push({ id: 'df', a: 'small', b: 'alpha', kind: 'df', ...spec });
+    enableBroadband(app, 'indirect');
+    app.tick();
+    assert.equal(app.broadbandLaunches.length, 0);
+  }
+});
+
+test('yolo broadband launches without transit or links while IX/PNI alone do not satisfy transit modes', () => {
+  const app = setup({ broadband: true, cash: 1e6, owned: ['small'] });
+  app.context.S.pni = [{ city: 'small' }];
+  app.context.S.ixp.small = 2;
+  enableBroadband(app, 'indirect');
+  app.tick();
+  assert.equal(app.broadbandLaunches.length, 0);
+  app.control('broadband-access').change('yolo');
+  app.tick();
+  assert.deepEqual(app.broadbandLaunches, ['small']);
+});
+
+test('broadband always applies reserve and profit rules even in YOLO mode', () => {
+  const app = setup({ broadband: true, cash: 65399, owned: ['small'] }); // 15,400 + 50,000 reserve.
+  enableBroadband(app, 'yolo');
+  app.tick();
+  assert.equal(app.broadbandLaunches.length, 0);
+  app.context.S.cash++;
+  app.context.R.revMo = 0;
+  app.tick();
+  assert.equal(app.broadbandLaunches.length, 0);
+  app.context.R.revMo = 20000;
+  app.tick();
+  assert.deepEqual(app.broadbandLaunches, ['small']);
+  assert.equal(app.context.S.cash, 50000);
+});
+
+test('broadband preference persists while auto-enable never resumes from storage', () => {
+  const app = setup({ broadband: true, saved: { broadbandAccess: 'indirect', broadbandEnabled: true } });
+  assert.equal(app.control('broadband-access').value, 'indirect');
+  assert.equal(app.control('broadband-enable').checked, false);
+  app.control('broadband-access').change('yolo');
+  assert.equal(JSON.parse(app.storage.get('game-herder-tubes-settings')).broadbandAccess, 'yolo');
+  app.control('broadband-access').change('invalid');
+  assert.equal(app.control('broadband-access').value, 'yolo');
+  const invalid = setup({ broadband: true, saved: { broadbandAccess: 'invalid' } });
+  assert.equal(invalid.control('broadband-access').value, 'direct');
+});
+
+test('broadband preserves selection and scans only sites without broadband', () => {
+  const app = setup({ broadband: true, cash: 1e6, owned: ['small', 'alpha'], transit: [{ city: 'small' }, { city: 'alpha' }] });
+  app.context.S.pops.small.bb = { d: 123 };
+  const view = { ...app.context.UI };
+  enableBroadband(app);
+  app.tick();
+  assert.deepEqual(app.broadbandLaunches, ['alpha']);
+  assert.equal(app.context.S.pops.small.bb.d, 123);
+  assert.deepEqual(app.context.UI, view);
+  app.tick();
+  assert.equal(app.broadbandLaunches.length, 1);
+  assert.match(app.control('broadband-status').textContent, /All owned PoPs/);
+});
+
+test('broadband pauses for manual work, unsupported modes, and disarms on changed saves', () => {
+  const app = setup({ broadband: true, cash: 1e6, owned: ['small'] });
+  enableBroadband(app, 'yolo');
+  app.context.UI.pending = { a: 'manual', b: 'build' };
+  app.tick();
+  assert.equal(app.broadbandLaunches.length, 0);
+  app.context.UI.pending = null;
+  app.context.hyper = () => true;
+  app.tick();
+  assert.equal(app.broadbandLaunches.length, 0);
+  app.context.hyper = () => false;
+  app.context.S = { ...app.context.S };
+  app.tick();
+  assert.equal(app.broadbandLaunches.length, 0);
+  assert.equal(app.control('broadband-enable').checked, false);
+});
+
+test('broadband failure disables its checkbox and does not retry', () => {
+  const app = setup({ broadband: true, cash: 1e6, owned: ['small'] });
+  app.context.ACT.launchBB = () => {};
+  enableBroadband(app, 'yolo');
+  app.tick();
+  assert.equal(app.control('broadband-enable').checked, false);
+  assert.match(app.control('broadband-status').textContent, /stopped/);
+  app.tick();
+  assert.equal(app.broadbandLaunches.length, 0);
 });
