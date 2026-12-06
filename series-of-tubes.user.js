@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.2.15
+// @version      0.2.16
 // @description  Check cash and PoPs, and optionally buy PoPs while keeping a cash reserve.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
@@ -162,10 +162,10 @@
 
   function spendingExplanation(cost) {
     if (!Number.isFinite(cost) || cost < 0) return 'quote unavailable';
-    const required = cost + settings.reserve;
-    if (!isProfitable()) return `positive monthly profit required; price ${money.format(cost)}, reserve ${money.format(settings.reserve)}`;
-    if (!canSpendAutomatically(cost)) return `need ${money.format(required)} cash (${money.format(cost)} price + ${money.format(settings.reserve)} reserve); have ${money.format(S.cash)}, short ${money.format(Math.max(0, required - S.cash))}`;
-    return `price ${money.format(cost)}; reserve ${money.format(settings.reserve)}`;
+    if (!isProfitable()) return `positive monthly profit required; price ${money.format(cost)}`;
+    const available = Math.max(0, S.cash - settings.reserve);
+    if (!canSpendAutomatically(cost)) return `waiting for funds; price ${money.format(cost)}; available to spend ${money.format(available)}`;
+    return `price ${money.format(cost)}`;
   }
 
   function installUpgrade(city, name, cost, action, installed) {
@@ -315,7 +315,7 @@
       if (this.manual) reasons.push('waiting for the game dialog or manual build to close');
       let message = reasons.length ? reasons.join('; ') + '.' : this.considered ?
         'All considered candidate routes were ordered.' : 'No candidate routes in the nearest-city shortlist.';
-      if (this.nextRoute) message += ` Cheapest waiting route: ${this.nextRoute.name}; need ${money.format(this.nextRoute.required)} cash including the reserve.`;
+      if (this.nextRoute) message += ` Cheapest waiting route: ${this.nextRoute.name}; ${spendingExplanation(this.nextRoute.cost)}.`;
       return message;
     }
   }
@@ -410,7 +410,7 @@
         if (!isProfitable()) report.profit++;
         else {
           report.cash++;
-          const route = { name: `${city.toUpperCase()} → ${label(candidate.city)}`, required: cost + settings.reserve };
+          const route = { name: `${city.toUpperCase()} → ${label(candidate.city)}`, cost, required: cost + settings.reserve };
           if (!report.nextRoute || route.required < report.nextRoute.required) report.nextRoute = route;
         }
         continue;
@@ -765,7 +765,7 @@
     return Number.isFinite(lit) && Number.isFinite(reserved) && reserved >= 0 ? Math.max(0, lit - reserved) : NaN;
   }
 
-  function bestOpticalPlan(link, includeUpgrades = false) {
+  function bestOpticalPlan(link, includeUpgrades = false, accept = () => true) {
     const systems = [link.sys];
     if (includeUpgrades && typeof sysNext === 'function' && typeof DF_SYS !== 'undefined') {
       let next = sysNext(link);
@@ -785,7 +785,7 @@
         }
         if (chWhy(proposed, optic)) continue; // Includes line-system and endpoint-router requirements.
         const mode = optMode(optic, proposed), price = optCost(optic);
-        if (!mode || !Number.isFinite(mode.g) || mode.g <= 0 || !Number.isFinite(price) || price < 0) continue;
+        if (!mode || !Number.isFinite(mode.g) || mode.g <= 0 || !Number.isFinite(price) || price < 0 || !accept(optic, specification, mode, proposed)) continue;
         if (!best || mode.g > best.speed || (mode.g === best.speed &&
             (systems.indexOf(system) < systems.indexOf(best.system) || (system === best.system &&
             (regen < best.regen || (regen === best.regen && price < best.price)))))) {
@@ -794,6 +794,43 @@
       }
     }
     return best;
+  }
+
+  function spareOpticAvailable(optic) {
+    // Native spareN is authoritative; older versions expose only S.spares.
+    const count = typeof spareN === 'function' ? spareN(optic) : S.spares?.[optic];
+    return Number.isFinite(count) && count > 0;
+  }
+
+  function fullRateOpticsReachable(link) {
+    const proposed = { ...link, regen: link.sub ? (link.regen || 0) : REGEN_MAX };
+    const flagship = Object.entries(OPT).filter(([, specification]) => specification.g >= 3200);
+    // An unknown catalogue must not silently permit smaller purchases.
+    if (!flagship.length) return true;
+    return flagship.some(([optic, specification]) => optMode(optic, proposed)?.g >= specification.g);
+  }
+
+  function smallerOpticPurchaseAllowed(link) {
+    return (link.sub || (link.regen || 0) >= REGEN_MAX) && !fullRateOpticsReachable(link);
+  }
+
+  function preferredOpticalPlan(link) {
+    const full = bestOpticalPlan(link, true, (_optic, specification, mode) =>
+      specification.g >= 3200 && mode.g >= specification.g);
+    if (full) return full;
+    // Reuse compatible smaller spares without having to finish reach upgrades.
+    const spare = bestOpticalPlan(link, false, (optic, _specification, _mode, proposed) =>
+      spareOpticAvailable(optic) && proposed.regen === (link.regen || 0));
+    const channels = link.ch || [], capacity = opticalCapacity(link);
+    const load = typeof R === 'undefined' ? undefined : R?.load?.[link.id];
+    const useful = spare && (!channels.length || channels.some(optic => optG(optic, link) < spare.speed) ||
+      (Number.isFinite(load) && load >= 0 && (capacity <= 0 || load / capacity > 0.65)));
+    if (useful) return spare;
+    if (fullRateOpticsReachable(link)) return undefined;
+    // Reach, rather than router class, price or locked tech, must rule out 3.2T.
+    // Exhaust supported terrestrial regeneration before buying a smaller module.
+    const maximum = link.sub ? (link.regen || 0) : REGEN_MAX;
+    return bestOpticalPlan({ ...link, regen: maximum }, true);
   }
 
   function opticalPortsFit(link, optic) {
@@ -805,6 +842,8 @@
   }
 
   function executeOpticalAction(kind, link, optic, cost, description) {
+    if (kind === OpticalAction.Add && OPT[optic]?.g < 3200 &&
+        !spareOpticAvailable(optic) && !smallerOpticPurchaseAllowed(link)) return false;
     if (kind !== OpticalAction.Remove && !canSpendAutomatically(cost)) return false;
     const previousCount = (link.ch || []).filter(value => value === optic).length;
     const previousRegen = link.regen || 0;
@@ -842,8 +881,8 @@
     const measured = typeof R !== 'undefined' && R && Number.isFinite(R.load?.[link.id]) && R.load[link.id] >= 0;
     const load = measured ? R.load[link.id] : 0;
     const utilisation = capacity > 0 ? load / capacity : Infinity;
-    const best = bestOpticalPlan(link, true);
-    if (!best) return { changed: false, message: `${name}: no reachable optic compatible with current routers and line system.` };
+    const best = preferredOpticalPlan(link);
+    const blocked = `${name}: waiting for 3.2T optics, compatible endpoint routers or an unlocked line system; smaller optics are spare-only until regeneration is maxed and reach rules out full-rate 3.2T.`;
 
     // First return safe-to-remove slow optics to spares. Keep at least one channel,
     // protect wholesale commitments, and never trim into the >65% growth band.
@@ -862,9 +901,11 @@
       }
     }
 
+    if (!best) return { changed: false, message: blocked };
+
     const expand = (kind, cost, description) => {
       if (!Number.isFinite(cost) || cost < 0) return { changed: false, message: `${name}: hardware quote unavailable.` };
-      if (!canSpendAutomatically(cost)) return { changed: false, message: `${name}: waiting for ${money.format(cost + settings.reserve)} cash to ${description}.` };
+      if (!canSpendAutomatically(cost)) return { changed: false, message: `${name}: next: ${description} — ${spendingExplanation(cost)}.` };
       return { changed: executeOpticalAction(kind, link, undefined, cost, description), message: `${name}: ${description}.` };
     };
     if (best.system !== link.sys && typeof ACT.upSys === 'function' && typeof sysUpCost === 'function') {
@@ -887,12 +928,12 @@
       return { changed: false, message: `${name}: channel slots full; no unlocked line-system or owned fibre-pair expansion available.` };
     }
 
-    // Add only enough terrestrial regeneration for the fastest attainable rate.
+    // Prepare full-rate 3.2T, or exhaust regeneration before a smaller purchase.
     // Native regen pricing includes the extra hardware for every installed channel.
     if (best.regen > (link.regen || 0)) {
       const cost = REGEN_COST + Math.round(channels.reduce((sum, optic) => sum + optCost(optic), 0) * REGEN_CH);
       if (!Number.isFinite(cost) || cost < 0) return { changed: false, message: `${name}: regeneration quote unavailable.` };
-      if (!canSpendAutomatically(cost)) return { changed: false, message: `${name}: waiting for ${money.format(cost + settings.reserve)} cash for regeneration to reach ${best.speed}G per optic.` };
+      if (!canSpendAutomatically(cost)) return { changed: false, message: `${name}: next: regeneration to reach ${best.speed}G per optic — ${spendingExplanation(cost)}.` };
       return { changed: executeOpticalAction(OpticalAction.Regen, link, undefined, cost,
         `added regeneration site toward ${best.speed}G per optic (${best.regen} total needed)`), message: `${name}: improved optical reach.` };
     }
@@ -907,9 +948,10 @@
       }
       const cost = chCost(link, best.optic);
       if (!Number.isFinite(cost) || cost < 0) return { changed: false, message: `${name}: optic quote unavailable.` };
-      if (!canSpendAutomatically(cost)) return { changed: false, message: `${name}: waiting for ${money.format(cost + settings.reserve)} cash to add ${OPT[best.optic].n}.` };
+      if (!canSpendAutomatically(cost)) return { changed: false, message: `${name}: next: add ${OPT[best.optic].n} — ${spendingExplanation(cost)}.` };
+      const fromSpare = spareOpticAvailable(best.optic);
       return { changed: executeOpticalAction(OpticalAction.Add, link, best.optic, cost,
-        `added ${OPT[best.optic].n} at ${speed}G; slow optics will be removed when safe`), message: `${name}: added fastest compatible optic.` };
+        `added ${OPT[best.optic].n} at ${speed}G${OPT[best.optic].g < 3200 ? (fromSpare ? ' from spares' : '; regeneration at maximum, full-rate 3.2T out of reach') : ''}; slow optics will be removed when safe`), message: `${name}: added fastest compatible optic.` };
     }
     return { changed: false, message: measured ? `${name}: ${(utilisation * 100).toFixed(1)}% used; fastest optics installed; no safe reduction needed.` :
       `${name}: waiting for a traffic measurement before resizing optics.` };
@@ -1136,7 +1178,7 @@
         return;
       }
       const description = `${label(next.city)} — ${money.format(next.cost)} upfront`;
-      automationStatus.textContent = `Next: ${description}. Keep ${money.format(settings.reserve)}.`;
+      automationStatus.textContent = `Next: ${description}.`;
       if (!autoBuy.checked) return;
       if (gameDialogOpen()) {
         automationStatus.textContent = 'Waiting until the game dialog or manual build is closed.';
@@ -1147,7 +1189,7 @@
         return;
       }
       if (!canSpendAutomatically(next.cost)) {
-        automationStatus.textContent = `Waiting for ${money.format(next.cost + settings.reserve)}: ${description}; ${spendingExplanation(next.cost)}.`;
+        automationStatus.textContent = `Waiting for funds: ${description}; available to spend ${money.format(Math.max(0, S.cash - settings.reserve))}.`;
         return;
       }
       // The normal game action applies standard routers, refreshes the game and saves.

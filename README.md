@@ -164,8 +164,8 @@ The responsive panel can use up to **900px** of horizontal space and shrinks to
 fit smaller screens. An emoji-labelled status board groups Budget, PoPs, Links,
 Resilience, Routers, Broadband, Optics and Internet IX, with per-feature On/Off
 labels. Existing live status nodes and last-action messages are shown together.
-Router and resilience waits identify the next action, full price, reserve,
-required total cash and shortfall, or the relevant cooldown, unlock, port or
+Router and resilience waits identify the next action, price and available
+spending balance (after the saved minimum), without showing reserve calculations, or the relevant cooldown, unlock, port or
 router-limit blocker. Expansion and IX statuses explicitly say when they are
 queued behind link or resilience work.
 
@@ -173,8 +173,7 @@ The panel shows monthly profit and whether its built-in spending guard is paused
 The land-link status identifies when automation is off, when the target is met,
 and scan progress (owned PoPs checked and links ordered). Skips are counted
 separately for existing pairs, sea routes, game restrictions and unavailable quotes.
-Cash waits show the cheapest waiting route and its full required cash balance,
-including your reserve. A separate **Last link order** line survives idle scans;
+Cash waits show the cheapest waiting route, its price and available spending balance. A separate **Last link order** line survives idle scans;
 construction time is shown when available, and it reminds you that optical
 channels still need to be installed before the dark fibre can carry traffic.
 
@@ -238,10 +237,20 @@ and regeneration preserve the cash reserve. Removed optics go into spares.
 - Prioritise safe removal of slower optics, aiming for fewer active channels.
   A replacement is installed before removing old channels if existing capacity
   cannot safely carry the load without them.
-- Pick the fastest reachable unlocked optic compatible with the existing
-  endpoint routers and line system. Add only the terrestrial regeneration sites
-  needed to achieve its best attainable rate, within the game's limit. The full
-  regeneration quote includes extra hardware for all installed channels.
+- Prefer **3.2T modules at full 3.2T rate**, preparing an unlocked line system and
+  enough terrestrial regeneration to support them. Router-class or tech blockers
+  pause new optic purchases rather than buying a smaller substitute. Likewise,
+  unaffordable 3.2T modules do not trigger cheaper smaller-module purchases.
+- Compatible smaller modules **from spares** may be reused before regeneration
+  is finished, including while waiting for 3.2T-compatible routers or tech.
+  Reusing spares does not prevent subsequent reach upgrades. The native quote
+  can still charge for regeneration hardware even when the module is a spare.
+- Buy a new smaller module only when full-rate 3.2T is physically unreachable
+  even with maximum supported regeneration, and terrestrial regeneration is
+  already at that maximum. Then choose the best achievable rate, breaking ties
+  by fewer line-system upgrades and lower price. Subsea links have no supported
+  regeneration additions, so their current reach setup determines this exception.
+  The full regeneration quote includes extra hardware for all installed channels.
 - Subsea links cannot receive regeneration sites in the game, so use the fastest
   attainable rate with their existing reach upgrades instead.
 - Above **65%** utilisation, add another fastest compatible optic if funds,

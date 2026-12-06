@@ -340,7 +340,7 @@ test('waits for top-ranked city instead of buying a cheaper lower-ranked city', 
   const app = setup({ cash: 149999 });
   app.enable();
   assert.equal(app.purchases.length, 0);
-  assert.match(app.control('automation').textContent, /Waiting for.*150,000/);
+  assert.match(app.control('automation').textContent, /Waiting for funds.*100,000.*available to spend.*99,999/);
   app.context.S.cash++;
   app.tick();
   assert.deepEqual(app.purchases, ['alpha']);
@@ -1338,7 +1338,7 @@ test('link scan reports distinct existing, sea, forbidden and cash blockers with
   // Forbidden peers may fall outside the shortlist once useful owned routes rank first.
   assert.equal(app.fibreOrders.some(link => link.b === 'n2'), false);
   assert.match(message, /waiting for cash/);
-  assert.match(message, /Cheapest waiting route:.*need \$[\d,]+ cash including the reserve/);
+  assert.match(message, /Cheapest waiting route:.*price \$[\d,]+; available to spend \$0/);
   assert.equal(app.fibreOrders.length, 0);
 });
 
@@ -1800,10 +1800,12 @@ test('router and line-system limits constrain fastest optics and full channel sl
   const router = opticalSetup();
   router.context.S.pops.small.routerClass = 2;
   enableOptics(router); router.tick();
-  assert.deepEqual(router.fibre.ch, ['fast']);
+  assert.deepEqual(router.fibre.ch, []);
+  assert.match(router.control('optics-status').textContent,/waiting for 3.2T/);
   const lite = opticalSetup({ link: { sys: 'lite' } });
   enableOptics(lite); lite.tick();
-  assert.deepEqual(lite.fibre.ch, ['mid']);
+  assert.deepEqual(lite.fibre.ch, []);
+  assert.match(lite.control('optics-status').textContent,/waiting for 3.2T/);
   const full = opticalSetup({ link: { ch: ['slow','slow'], maxChannels: 2 }, load: 500 });
   enableOptics(full); full.tick();
   assert.equal(full.opticalActions.length, 0);
@@ -1871,8 +1873,8 @@ test('exactly 50% does not prune and unreachable full-speed optics use the best 
   assert.equal(boundary.opticalActions.length, 0);
   const long = opticalSetup({link:{km:30000}});
   enableOptics(long);
-  for (let i=0;i<8;i++) long.tick();
-  assert.equal(long.fibre.regen, 7);
+  for (let i=0;i<9;i++) long.tick();
+  assert.equal(long.fibre.regen, 8);
   assert.deepEqual(long.fibre.ch, ['fast']);
   assert.equal(long.context.optG('fast',long.fibre), 1600);
 });
@@ -2086,7 +2088,7 @@ test('resilience waits with an exact quote and honours profit, manual work and n
   const app = setup({resilience:true,cash:61999,owned:['small']});
   app.enable();
   assert.equal(app.upgrades.length,0);
-  assert.match(app.control('resilience-status').textContent,/Generator.*\$62,000.*short \$1/);
+  assert.match(app.control('resilience-status').textContent,/Generator.*price \$12,000.*available to spend \$11,999/);
   assert.equal(app.purchases.length,0);
   app.context.S.cash=1e7;
   app.context.R.revMo=0;app.tick();assert.equal(app.upgrades.length,0);
@@ -2132,10 +2134,10 @@ test('80-percent forwarding congestion takes upgrade priority while stale or mis
   }
 });
 
-test('router blockers show the next action, full price and exact cash shortfall', () => {
+test('router blockers show the next action, price and spendable cash', () => {
   const app = setup({routers:true,cash:139999,owned:['small']});
   enableRouters(app);app.tick();
-  assert.match(app.control('router-status').textContent,/Next: upgrade Small.*\$140,000.*\$90,000 price.*\$50,000 reserve.*short \$1/);
+  assert.match(app.control('router-status').textContent,/Next: upgrade Small.*price \$90,000.*available to spend \$89,999/);
 });
 
 test('link ranking joins an owned network beyond the five nearest cities before creating a new destination', () => {
@@ -2196,4 +2198,81 @@ test('link batches recompute topology so separate disconnected groups are joined
     {id:'two',a:'n6',b:'n7',kind:'df',sub:false});
   app.enable();
   assert.deepEqual(app.fibreOrders.slice(0,2).map(link=>link.b),['n1','n6']);
+});
+
+
+test('funding messages omit reserve calculations while the spending guard remains active', () => {
+  const app = setup({routers:true,cash:139999,owned:['small']});
+  enableRouters(app);app.tick();
+  assert.equal(app.routerUpgrades.length,0);
+  assert.doesNotMatch(app.control('router-status').textContent,/reserve|\$50,000|\$140,000/);
+  app.context.S.cash++;app.tick();
+  assert.equal(app.routerUpgrades.length,1);
+  assert.equal(app.context.S.cash,50000);
+});
+
+test('spare smaller optics never displace a reachable faster 3.2T optic', () => {
+  const app = opticalSetup();
+  app.context.S.spares.slow=10;app.context.S.spares.mid=10;
+  enableOptics(app);app.tick();
+  assert.deepEqual(app.fibre.ch,['ultra']);
+  assert.equal(app.context.S.spares.slow,10);
+  assert.equal(app.context.S.spares.mid,10);
+});
+
+test('a smaller module may be purchased at maximum regeneration when full-rate 3.2T cannot reach', () => {
+  const app = opticalSetup({link:{km:30000,regen:8}});
+  assert.equal(app.context.optMode('ultra',app.fibre).g,1600);
+  assert.equal(app.context.optMode('fast',app.fibre).g,1600);
+  enableOptics(app);app.tick();
+  assert.deepEqual(app.fibre.ch,['fast']);
+});
+
+
+test('same-speed ties still buy 3.2T when full rate is reachable with more regeneration', () => {
+  const app = opticalSetup({link:{km:4000}});
+  enableOptics(app);
+  app.tick();assert.equal(app.fibre.regen,1);
+  app.tick();assert.equal(app.fibre.regen,2);
+  app.tick();assert.deepEqual(app.fibre.ch,['ultra']);
+});
+
+test('smaller purchases wait for maximum regeneration on links that cannot reach full-rate 3.2T', () => {
+  const app = opticalSetup({link:{km:30000,regen:7}});
+  enableOptics(app);app.tick();
+  assert.equal(app.fibre.regen,8);assert.equal(app.fibre.ch.length,0);
+  app.tick();assert.deepEqual(app.fibre.ch,['fast']);
+  assert.match(app.control('optics-activity').textContent,/regeneration at maximum/);
+});
+
+test('router class and locked tech do not justify buying smaller optics, but compatible spares can be used', () => {
+  for (const lowTech of [false,true]) {
+    const app = opticalSetup();
+    if(lowTech) app.context.opticLevel=4;
+    else app.context.S.pops.small.routerClass=2;
+    enableOptics(app);app.tick();
+    assert.equal(app.fibre.ch.length,0);assert.equal(app.opticalActions.length,0);
+    app.context.S.spares.fast=1;app.tick();
+    assert.deepEqual(app.fibre.ch,['fast']);
+    assert.equal(app.context.S.spares.fast,0);
+    assert.match(app.control('optics-activity').textContent,/from spares/);
+    app.context.R.load.df=1500;app.tick();
+    assert.equal(app.fibre.ch.length,1); // No extra purchase after the spare is gone.
+  }
+});
+
+test('small spare reuse before maximum regeneration does not prevent later reach upgrades', () => {
+  const app = opticalSetup({link:{km:14000,regen:1}});
+  app.context.S.spares.fast=2;
+  enableOptics(app);app.tick();
+  assert.deepEqual(app.fibre.ch,['fast']);assert.equal(app.fibre.regen,1);
+  app.tick();assert.equal(app.fibre.regen,2);
+  assert.equal(app.context.S.spares.fast,1);
+});
+
+test('unaffordable 3.2T does not cause a cheaper new optic purchase', () => {
+  const app = opticalSetup({cash:100000});
+  enableOptics(app);app.tick();
+  assert.equal(app.fibre.ch.length,0);
+  assert.match(app.control('optics-status').textContent,/next: add.*3.2T/);
 });
