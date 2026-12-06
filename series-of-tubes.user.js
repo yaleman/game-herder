@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.2.11
+// @version      0.2.12
 // @description  Check cash and PoPs, and optionally buy PoPs while keeping a cash reserve.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
@@ -89,12 +89,13 @@
     { value: BroadbandAccess.Yolo, key: 'yolo', label: 'YOLO' },
   ];
   const settingsKey = 'game-herder-tubes-settings';
-  let settings = { reserve: 50e3, continent: '', connectionTarget: 3, routerTarget: null, broadbandAccess: BroadbandAccess.Direct };
+  let settings = { reserve: 50e3, continent: '', connectionTarget: 3, linkBeforeExpansion: true, routerTarget: null, broadbandAccess: BroadbandAccess.Direct };
   try {
     const saved = JSON.parse(localStorage.getItem(settingsKey));
     const access = broadbandModes.find(mode => mode.key === saved?.broadbandAccess);
     if (access) settings.broadbandAccess = access.value;
     if (Number.isInteger(saved?.routerTarget) && saved.routerTarget >= 0) settings.routerTarget = saved.routerTarget;
+    if (typeof saved?.linkBeforeExpansion === 'boolean') settings.linkBeforeExpansion = saved.linkBeforeExpansion;
     if (validConnectionTarget(saved?.connectionTarget)) settings.connectionTarget = saved.connectionTarget;
     if (saved?.continent === 'NA') saved.continent = 'AM';
     if (reserves.some(([value]) => value === saved?.reserve)) settings.reserve = saved.reserve;
@@ -274,7 +275,7 @@
     }
   }
 
-  function connectNearby(city, { limit = settings.connectionTarget, onBuilt = () => {}, onReport = () => {}, deferExchanges = false } = {}) {
+  function connectNearby(city, { limit = settings.connectionTarget, onBuilt = () => {}, onReport = () => {}, deferExchanges = false, existingLandOnly = false } = {}) {
     const needed = Math.min(limit, settings.connectionTarget - landNeighbours(city).size);
     if (needed <= 0) return `Already linked to at least ${settings.connectionTarget} distinct cities over land fibre.`;
     if (!landBuildingAvailable()) return 'Land fibre building unavailable in this game version.';
@@ -287,7 +288,9 @@
     // Keep at least five candidates, expanding for larger configured targets.
     const shortlistSize = Math.max(5, settings.connectionTarget);
     const nearby = CITIES.filter(c => c.id !== city && cityOn(c.id) &&
-      (!cnCity(c.id) || cnOk())).map(c => ({ city: c, km: kmBetween(city, c.id) }));
+      (!cnCity(c.id) || cnOk()) && (!existingLandOnly ||
+        (Object.hasOwn(S.pops, c.id) && !isSub(city, c.id) && dfAllowed(city, c.id) &&
+          !S.links.some(link => (link.a === city && link.b === c.id) || (link.b === city && link.a === c.id))))).map(c => ({ city: c, km: kmBetween(city, c.id) }));
     if (nearby.some(c => !Number.isFinite(c.km) || c.km < 0)) {
       return 'Nearby city distances unavailable.';
     }
@@ -346,6 +349,39 @@
     if (!deferExchanges) for (const destination of newEndpoints) foundExchange(destination);
     return built.length ? `Ordered land fibre to ${built.join(', ')} using ${specification.n}.` :
       `No link ordered among the ${shortlistSize} closest cities: ${report.describe()}`;
+  }
+
+  function minimumLinkCandidates() {
+    const owned = CITIES.filter(city => Object.hasOwn(S.pops, city.id));
+    return owned.filter(city => !S.links.some(link => !link.sub &&
+      ((link.a === city.id && Object.hasOwn(S.pops, link.b)) ||
+       (link.b === city.id && Object.hasOwn(S.pops, link.a)))) && owned.some(peer =>
+      peer.id !== city.id && cityOn(peer.id) && (!cnCity(peer.id) || cnOk()) &&
+      !isSub(city.id, peer.id) && dfAllowed(city.id, peer.id) &&
+      !S.links.some(link => (link.a === city.id && link.b === peer.id) ||
+        (link.b === city.id && link.a === peer.id))));
+  }
+
+  function checkMinimumConnectivity() {
+    if (!settings.linkBeforeExpansion || !autoBuy.checked || !landBuildingAvailable() ||
+        glassLvl() < 2 || S.mode === 'puzzle' || (typeof pzOn === 'function' && pzOn())) return true;
+    try {
+      let orders = 0;
+      while (orders < 5) {
+        const city = minimumLinkCandidates()[0];
+        if (!city) return orders === 0;
+        linkStatus.textContent = `Link existing PoPs before expansion: ${city.name}: ` +
+          connectNearby(city.id, { limit: 1, existingLandOnly: true, deferExchanges: true,
+            onBuilt: () => { orders++; } });
+        if (minimumLinkCandidates().some(candidate => candidate.id === city.id)) return false;
+      }
+      return false;
+    } catch (_) {
+      autoBuy.checked = false;
+      automationError = 'Automation stopped: minimum PoP connectivity purchase or quote failed.';
+      linkStatus.textContent = automationError;
+      return false;
+    }
   }
 
   let linkSweep;
@@ -589,7 +625,7 @@
     }
   }
 
-  const OpticalAction = Object.freeze({ Remove: Symbol('Remove'), Regen: Symbol('Regen'), Add: Symbol('Add') });
+  const OpticalAction = Object.freeze({ Remove: Symbol('Remove'), Regen: Symbol('Regen'), Add: Symbol('Add'), System: Symbol('System'), Pair: Symbol('Pair') });
 
   function opticalCapacity(link, channels = link.ch || []) {
     const lit = channels.reduce((total, optic) => total + optG(optic, link), 0);
@@ -597,19 +633,31 @@
     return Number.isFinite(lit) && Number.isFinite(reserved) && reserved >= 0 ? Math.max(0, lit - reserved) : NaN;
   }
 
-  function bestOpticalPlan(link) {
+  function bestOpticalPlan(link, includeUpgrades = false) {
+    const systems = [link.sys];
+    if (includeUpgrades && typeof sysNext === 'function' && typeof DF_SYS !== 'undefined') {
+      let next = sysNext(link);
+      while (next && !systems.includes(next) && techOk('sys', next, DF_SYS[next].lvl)) {
+        systems.push(next);
+        next = sysNext({ ...link, sys: next });
+      }
+    }
     let best;
     const current = link.regen || 0, maximum = link.sub ? current : REGEN_MAX;
-    for (const [optic, specification] of Object.entries(OPT)) {
+    for (const system of systems) for (const [optic, specification] of Object.entries(OPT)) {
       if (!techOk('opt', optic, specification.lvl)) continue;
       for (let regen = current; regen <= maximum; regen++) {
-        const proposed = { ...link, regen, ch: [] };
+        const proposed = { ...link, sys: system, regen, ch: [] };
+        if (includeUpgrades && link.own && typeof isRdm === 'function' && isRdm(system) && typeof pairsMax === 'function') {
+          proposed.pairs = pairsMax(proposed);
+        }
         if (chWhy(proposed, optic)) continue; // Includes line-system and endpoint-router requirements.
         const mode = optMode(optic, proposed), price = optCost(optic);
         if (!mode || !Number.isFinite(mode.g) || mode.g <= 0 || !Number.isFinite(price) || price < 0) continue;
         if (!best || mode.g > best.speed || (mode.g === best.speed &&
-            (regen < best.regen || (regen === best.regen && price < best.price)))) {
-          best = { optic, speed: mode.g, regen, price };
+            (systems.indexOf(system) < systems.indexOf(best.system) || (system === best.system &&
+            (regen < best.regen || (regen === best.regen && price < best.price)))))) {
+          best = { optic, speed: mode.g, regen, price, system };
         }
       }
     }
@@ -628,14 +676,20 @@
     if (kind !== OpticalAction.Remove && !canSpendAutomatically(cost)) return false;
     const previousCount = (link.ch || []).filter(value => value === optic).length;
     const previousRegen = link.regen || 0;
+    const previousPairs = Math.max(1, link.pairs | 0);
+    const nextSystem = kind === OpticalAction.System ? sysNext(link) : undefined;
     performAutomaticAction(() => {
       if (kind === OpticalAction.Remove) ACT.rmCh({ id: link.id, o: optic });
       else if (kind === OpticalAction.Regen) ACT.regen({ id: link.id, d: 1 });
+      else if (kind === OpticalAction.System) ACT.upSys({ id: link.id });
+      else if (kind === OpticalAction.Pair) ACT.addPair({ id: link.id });
       else ACT.addCh({ id: link.id, o: optic });
     });
     const count = (link.ch || []).filter(value => value === optic).length;
     const correct = kind === OpticalAction.Remove ? count === previousCount - 1 :
-      kind === OpticalAction.Regen ? (link.regen || 0) === previousRegen + 1 : count === previousCount + 1;
+      kind === OpticalAction.Regen ? (link.regen || 0) === previousRegen + 1 :
+      kind === OpticalAction.System ? link.sys === nextSystem :
+      kind === OpticalAction.Pair ? link.pairs === previousPairs + 1 : count === previousCount + 1;
     if (S !== opticsGame || !correct || (kind !== OpticalAction.Remove && S.cash < settings.reserve)) {
       throw new Error('Optical change did not complete as quoted.');
     }
@@ -656,7 +710,7 @@
     const measured = typeof R !== 'undefined' && R && Number.isFinite(R.load?.[link.id]) && R.load[link.id] >= 0;
     const load = measured ? R.load[link.id] : 0;
     const utilisation = capacity > 0 ? load / capacity : Infinity;
-    const best = bestOpticalPlan(link);
+    const best = bestOpticalPlan(link, true);
     if (!best) return { changed: false, message: `${name}: no reachable optic compatible with current routers and line system.` };
 
     // First return safe-to-remove slow optics to spares. Keep at least one channel,
@@ -674,6 +728,31 @@
           `removed ${OPT[entry.optic].n}; returned to spares; ${(load / after * 100).toFixed(1)}% after removal`),
           message: `${name}: removed surplus/slow optic.` };
       }
+    }
+
+    const expand = (kind, cost, description) => {
+      if (!Number.isFinite(cost) || cost < 0) return { changed: false, message: `${name}: hardware quote unavailable.` };
+      if (!canSpendAutomatically(cost)) return { changed: false, message: `${name}: waiting for ${money.format(cost + settings.reserve)} cash to ${description}.` };
+      return { changed: executeOpticalAction(kind, link, undefined, cost, description), message: `${name}: ${description}.` };
+    };
+    if (best.system !== link.sys && typeof ACT.upSys === 'function' && typeof sysUpCost === 'function') {
+      return expand(OpticalAction.System, sysUpCost(link), 'upgrade line system (one game day equipment downtime)');
+    }
+    const needsCapacity = !channels.length || capacity <= 0 || channels.some(optic => optG(optic, link) < best.speed) ||
+      (measured && utilisation > 0.65);
+    if (needsCapacity && typeof chMax === 'function' && typeof soldSlots === 'function' &&
+        channels.length + soldSlots(link) >= chMax(link)) {
+      const next = typeof sysNext === 'function' ? sysNext(link) : null;
+      if (next && typeof DF_SYS !== 'undefined' && techOk('sys', next, DF_SYS[next].lvl) &&
+          typeof ACT.upSys === 'function' && typeof sysUpCost === 'function') {
+        return expand(OpticalAction.System, sysUpCost(link), 'upgrade line system for channel slots (one game day equipment downtime)');
+      }
+      if (link.own && typeof isRdm === 'function' && isRdm(link.sys) &&
+          typeof pairsMax === 'function' && Math.max(1, link.pairs | 0) < pairsMax(link) &&
+          typeof ACT.addPair === 'function' && typeof pairCost === 'function') {
+        return expand(OpticalAction.Pair, pairCost(link), 'light an additional fibre pair');
+      }
+      return { changed: false, message: `${name}: channel slots full; no unlocked line-system or owned fibre-pair expansion available.` };
     }
 
     // Add only enough terrestrial regeneration for the fastest attainable rate.
@@ -756,7 +835,7 @@
       linkSweep = undefined;
     }
     // Finish a complete existing-PoP link pass before expansion or IX spending.
-    const linksComplete = checkLinkMaintenance();
+    const linksComplete = checkMinimumConnectivity() && checkLinkMaintenance();
     checkRouterUpgrades();
     checkBroadband();
     checkOpticalLinks();
@@ -1107,6 +1186,18 @@
     saveSettings();
     if (!autoBuy.checked) checkLinkMaintenance();
   });
+  const priorityRow = add(content, 'p');
+  const priorityLabel = add(priorityRow, 'label');
+  const linkPriority = add(priorityLabel, 'input');
+  linkPriority.type = 'checkbox';
+  linkPriority.id = rootId + '-link-before-expansion';
+  linkPriority.checked = settings.linkBeforeExpansion;
+  priorityLabel.append(document.createTextNode(' Link every existing PoP to at least one land neighbour before adding PoPs'));
+  linkPriority.addEventListener('change', () => {
+    settings.linkBeforeExpansion = linkPriority.checked;
+    linkSweep = undefined;
+    saveSettings();
+  });
   const profitStatus = add(content, 'p');
   profitStatus.id = rootId + '-profit-status';
   const autoLabel = add(content, 'label');
@@ -1243,7 +1334,7 @@
 
   // Keep the game's document-level keyboard shortcuts out of this input.
   for (const type of ['keydown', 'keyup', 'keypress']) {
-    for (const control of [input, reserveSelect, continentSelect, connectionSelect, autoBuy, cancelTransit, routerEnable, routerSelect, broadbandEnable, broadbandSelect, opticsEnable]) {
+    for (const control of [input, reserveSelect, continentSelect, connectionSelect, linkPriority, autoBuy, cancelTransit, routerEnable, routerSelect, broadbandEnable, broadbandSelect, opticsEnable]) {
       control.addEventListener(type, event => event.stopPropagation());
     }
   }

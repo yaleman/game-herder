@@ -1316,7 +1316,7 @@ test('link status explicitly says when automation is off and when the target is 
 });
 
 test('link scan reports distinct existing, sea, forbidden and cash blockers with a required balance', () => {
-  const app = fibreSetup({ cash: 50000, owned: ['origin', 'n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7'] });
+  const app = fibreSetup({ cash: 50000, saved: { linkBeforeExpansion: false }, owned: ['origin', 'n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7'] });
   app.context.CITIES[1].sea = true;
   app.context.CITIES[2].blocked = true;
   app.context.S.links.push({ id: 'wave', a: 'origin', b: 'n3', kind: 'wave' });
@@ -1864,4 +1864,103 @@ test('exactly 50% does not prune and unreachable full-speed optics use the best 
   assert.equal(long.fibre.regen, 7);
   assert.deepEqual(long.fibre.ch, ['fast']);
   assert.equal(long.context.optG('fast',long.fibre), 1600);
+});
+
+function opticalExpansion(app) {
+  const c = app.context;
+  c.DF_SYS = { lite: { max:16,lvl:2 },roadm: { max:64,lvl:3 },cl: { max:128,lvl:6 } };
+  c.isRdm = sys => sys === 'roadm' || sys === 'cl';
+  c.sysNext = link => link.sys === 'lite' ? 'roadm' : link.sys === 'roadm' ? 'cl' : null;
+  c.sysUpCost = link => link.sys === 'lite' ? 60000 : 140000 * (link.own ? Math.max(1,link.pairs|0) : 1);
+  c.chMax = link => c.DF_SYS[link.sys].max * (link.own && c.isRdm(link.sys) ? Math.max(1,link.pairs|0) : 1);
+  c.soldSlots = link => link.sold || 0;
+  c.pairsMax = () => 4;
+  c.pairCost = () => 156000;
+  const why = c.chWhy;
+  c.chWhy = (link,optic) => why(link,optic) || (link.ch.length + c.soldSlots(link) >= c.chMax(link) ? 'full' : null);
+  c.ACT.upSys = ({id}) => {
+    const link = c.S.links.find(link => link.id === id);
+    c.S.cash -= c.sysUpCost(link);
+    link.sys = c.sysNext(link);
+    link.eqDown = c.S.day + 1;
+    app.opticalActions.push({system:link.sys});
+  };
+  c.ACT.addPair = ({id}) => {
+    const link = c.S.links.find(link => link.id === id);
+    assert.equal(link.own,true);
+    assert.ok(link.ch.length+c.soldSlots(link) >= c.chMax(link));
+    c.S.cash -= c.pairCost(link);
+    link.pairs = Math.max(1,link.pairs|0)+1;
+    app.opticalActions.push({pairs:link.pairs});
+  };
+}
+
+test('minimum link priority defaults on, persists off, and repairs isolated owned PoPs first', () => {
+  const app = fibreSetup({ owned:['origin','n1','n2'],saved:{connectionTarget:3} });
+  assert.equal(app.control('link-before-expansion').checked,true);
+  app.enable();
+  assert.equal(app.purchases.length,0);
+  assert.equal(app.fibreOrders.length,2);
+  assert.ok(app.fibreOrders.every(link => ['origin','n1','n2'].includes(link.a) && ['origin','n1','n2'].includes(link.b)));
+  app.control('link-before-expansion').checked = false;
+  app.control('link-before-expansion').listeners.change();
+  assert.equal(JSON.parse(app.storage.get('game-herder-tubes-settings')).linkBeforeExpansion,false);
+  const restored = fibreSetup({ saved:{linkBeforeExpansion:false} });
+  assert.equal(restored.control('link-before-expansion').checked,false);
+});
+
+test('minimum connectivity holds expansion while cash is insufficient and can be bypassed', () => {
+  const app = fibreSetup({cash:50000,owned:['origin','n1']});
+  app.enable();
+  assert.match(app.control('link-status').textContent,/Link existing PoPs before expansion/);
+  assert.equal(app.purchases.length,0);
+  app.control('link-before-expansion').checked = false;
+  app.control('link-before-expansion').listeners.change();
+  app.tick();
+  assert.doesNotMatch(app.control('link-status').textContent,/Link existing PoPs before expansion/);
+});
+
+test('line system upgrades enable faster optics and wait through native equipment downtime', () => {
+  const app = opticalSetup({link:{sys:'lite',own:true}});
+  opticalExpansion(app); enableOptics(app); app.tick();
+  assert.equal(app.fibre.sys,'roadm');
+  assert.equal(app.fibre.ch.length,0);
+  app.tick(); assert.equal(app.opticalActions.length,1);
+  app.context.S.day++;
+  app.tick(); assert.deepEqual(app.fibre.ch,['ultra']);
+});
+
+test('full leased fibre upgrades its system, while full owned C+L lights another pair', () => {
+  const leased = opticalSetup({link:{sys:'roadm',own:false,sold:63,ch:['ultra']},load:2500});
+  opticalExpansion(leased); enableOptics(leased); leased.tick();
+  assert.equal(leased.fibre.sys,'cl');
+  const owned = opticalSetup({link:{sys:'cl',own:true,pairs:1,sold:127,ch:['ultra']},load:2500});
+  opticalExpansion(owned); enableOptics(owned); owned.tick();
+  assert.equal(owned.fibre.pairs,2);
+  owned.tick(); assert.equal(owned.fibre.ch.length,2);
+  const full = opticalSetup({link:{sys:'cl',own:false,sold:127,ch:['ultra']},load:2500});
+  opticalExpansion(full); enableOptics(full); full.tick();
+  assert.equal(full.opticalActions.length,0);
+});
+
+test('system and pair expansion honour full quotes, reserve and safe optic removal priority', () => {
+  const system = opticalSetup({cash:109999,link:{sys:'lite'}});
+  opticalExpansion(system); enableOptics(system); system.tick();
+  assert.equal(system.fibre.sys,'lite');
+  const pair = opticalSetup({cash:205999,link:{sys:'cl',own:true,sold:127,ch:['ultra']},load:2500});
+  opticalExpansion(pair); enableOptics(pair); pair.tick();
+  assert.equal(pair.fibre.pairs,undefined);
+  const prune = opticalSetup({link:{sys:'cl',own:true,sold:126,ch:['slow','ultra']},load:1000});
+  opticalExpansion(prune); enableOptics(prune); prune.tick();
+  assert.deepEqual(prune.fibre.ch,['ultra']);
+  assert.equal(prune.fibre.pairs,undefined);
+});
+
+test('minimum-link gate ignores sites with no eligible owned land peer', () => {
+  const app = fibreSetup({owned:['origin','n1']});
+  app.context.CITIES[1].sea = true;
+  app.context.isSub = (a,b) => a === 'n1' || b === 'n1';
+  app.enable();
+  assert.doesNotMatch(app.control('link-status').textContent,/Link existing PoPs before expansion/);
+  assert.ok(app.fibreOrders.some(link => !['origin','n1'].includes(link.b)));
 });

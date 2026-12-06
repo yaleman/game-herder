@@ -32,6 +32,12 @@ its standard router configuration and normal save behavior.
 - **Land connections per PoP** selects a target from **1–10**, default **3**.
   Existing distinct land-fibre neighbours count toward the target, including
   connections under construction. Lowering it does not remove existing links.
+- **Link every existing PoP to at least one land neighbour before adding PoPs**
+  is checked by default and saved. It first connects isolated existing PoPs to
+  eligible owned land neighbours, before extra links toward the configured target,
+  new PoPs or IX work. Pending construction counts; any existing land connection
+  counts for this minimum. Sites without an eligible owned land peer do not block
+  expansion. Uncheck it to bypass this minimum-connectivity gate.
 - Check **Automatically buy, connect and maintain PoPs** to enable purchases; uncheck it to stop.
   It starts off on each page load and turns off when a different network is loaded.
 - Every second, Herder considers the first eligible unowned city in the game's
@@ -215,7 +221,12 @@ and regeneration preserve the cash reserve. Removed optics go into spares.
 
 The monitor leaves optics unchanged during construction, outages, equipment
 failures, degraded service or an in-progress routing calculation. It requires a
-valid traffic measurement before pruning. It does not upgrade endpoint routers,
-line systems, fibre pairs or subsea reach hardware; blocked requirements appear
-in its status. Router upgrades can be enabled separately. The last successful
+valid traffic measurement before pruning. It upgrades unlocked line systems when
+needed for faster optics or more channel slots. Line-system upgrades cause one
+game day of equipment downtime; further changes wait for recovery. When slots
+are full and no further unlocked system upgrade is available, it lights another
+fibre pair on owned ROADM/C+L fibre up to the game's limit. Full hardware quotes,
+including pair amplifiers and multi-pair C+L upgrades, must leave the cash reserve.
+Leased dark fibre cannot gain pairs. It does not upgrade endpoint routers or
+subsea reach hardware; blocked requirements appear in its status. Router upgrades can be enabled separately. The last successful
 optical change remains visible, and a failed action stops the monitor.
