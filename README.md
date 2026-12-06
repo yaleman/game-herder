@@ -132,6 +132,14 @@ capacity are left alone, and port/line classes cannot be reduced. It skips
 incompatible sites and the game's same-day replacement cooldown, and waits for
 locked targets rather than buying intermediate models. Blocked sites are revisited.
 
+When a site has reached the selected model (or a strictly stronger compatible
+model) and has zero or fewer free ports, this same checkbox adds one router
+instead. It keeps the site's current model, respects the game's router limit,
+and uses the native full quote including extra chassis/cage costs. Sites below
+target upgrade first. Unknown port counts do not trigger router additions.
+At most one router purchase or whole-site upgrade occurs per tick; reserve,
+positive profit, manual-dialog and network-change checks apply to both.
+
 Replacement uses the normal game action and preserves your open site and tab.
 Single-router sites may briefly go offline during replacement; multi-router sites
 use the game's normal rolling replacement behavior. A failed replacement stops

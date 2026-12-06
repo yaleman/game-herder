@@ -207,6 +207,14 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
     ];
     context.portsUsed = city => context.S.pops[city].usedPorts || 0;
     context.portsMax = city => context.S.pops[city].maxPorts ?? 16;
+    context.RMAX = 16;
+    context.routerCost = (g,count) => Math.round((30000 + context.RG[g].cost * 0.8) * (count >= 6 ? 1.5 : 1));
+    context.ACT.addRouter = ({city}) => {
+      const pop = context.S.pops[city];
+      context.S.cash -= context.routerCost(pop.rgen || 0,pop.routers || 1);
+      pop.routers = (pop.routers || 1)+1;
+      context.after();
+    };
     context.routerLevel = 13;
     context.techOk = (_kind, _id, level) => level <= context.routerLevel;
     context.modelFits = city => context.S.pops[city].incompatible ? 'Incompatible' : '';
@@ -1976,8 +1984,10 @@ test('router upgrades prioritise the fewest free ports and recalculate before ea
   enableRouters(app);app.tick();
   assert.equal(app.routerUpgrades[0].city,'alpha');
   assert.match(app.control('router-status').textContent,/fewest free ports \(0 before upgrade\)/);
+  app.context.S.pops.alpha.maxPorts=100; // Native model replacement expands port capacity.
   app.context.S.pops.small.usedPorts=101;
   app.tick();assert.equal(app.routerUpgrades[1].city,'small');
+  app.context.S.pops.small.maxPorts=200;
   app.tick();assert.equal(app.routerUpgrades[2].city,'zulu');
 });
 
@@ -1999,4 +2009,59 @@ test('unknown router port counts sort after measured sites and ties are determin
   assert.equal(app.routerUpgrades[0].city,'small');
   app.tick();assert.equal(app.routerUpgrades[1].city,'zulu');
   app.tick();assert.equal(app.routerUpgrades[2].city,'alpha');
+});
+
+
+test('full sites at or above selected router target gain one router without changing model or view', () => {
+  for (const generation of [2,5]) {
+    const app = setup({routers:true,cash:1e8,owned:['small']});
+    Object.assign(app.context.S.pops.small,{rgen:generation,routers:6,usedPorts:16});
+    const view = {...app.context.UI}, cash = app.context.S.cash;
+    const cost = app.context.routerCost(generation,6);
+    enableRouters(app);app.tick();
+    assert.equal(app.context.S.pops.small.routers,7);
+    assert.equal(app.context.S.pops.small.rgen,generation);
+    assert.equal(app.context.S.cash,cash-cost);
+    assert.deepEqual(app.context.UI,view);
+    assert.match(app.control('router-status').textContent,/Added router 7/);
+    assert.equal(app.routerUpgrades.length,0);
+  }
+});
+
+test('router additions only happen when ports are exhausted and stop once capacity is available', () => {
+  const app = setup({routers:true,cash:1e8,owned:['small']});
+  Object.assign(app.context.S.pops.small,{rgen:2,usedPorts:16});
+  app.context.portsMax = city => (app.context.S.pops[city].routers || 1)*16;
+  enableRouters(app);app.tick();app.tick();
+  assert.equal(app.context.S.pops.small.routers,2);
+  app.context.S.pops.small.usedPorts=33;
+  app.tick();assert.equal(app.context.S.pops.small.routers,3);
+});
+
+test('router additions honour reserve, profit, manual work, router limits and unknown port counts', () => {
+  for (const block of ['cash','profit','dialog','limit','unknown']) {
+    const app = setup({routers:true,cash:1e8,owned:['small']});
+    Object.assign(app.context.S.pops.small,{rgen:2,routers:6,usedPorts:16});
+    const cost = app.context.routerCost(2,6);
+    if(block==='cash') app.context.S.cash=cost+49999;
+    if(block==='profit') app.context.R.revMo=0;
+    if(block==='dialog') app.context.UI.pending={a:'manual'};
+    if(block==='limit') app.context.S.pops.small.routers=16;
+    if(block==='unknown') app.context.portsUsed=()=>NaN;
+    const before = app.context.S.pops.small.routers;
+    enableRouters(app);app.tick();
+    assert.equal(app.context.S.pops.small.routers,before,block);
+  }
+});
+
+test('exhausted sites below target upgrade first and failed router additions stop automation', () => {
+  const app = setup({routers:true,cash:1e8,owned:['small']});
+  app.context.S.pops.small.usedPorts=16;
+  enableRouters(app);app.tick();
+  assert.equal(app.routerUpgrades.length,1);
+  assert.equal(app.context.S.pops.small.routers,undefined);
+  app.context.ACT.addRouter=()=>{};
+  app.tick();
+  assert.equal(app.control('router-enable').checked,false);
+  assert.match(app.control('router-status').textContent,/stopped/);
 });

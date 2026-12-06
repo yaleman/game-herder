@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.2.13
+// @version      0.2.14
 // @description  Check cash and PoPs, and optionally buy PoPs while keeping a cash reserve.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
@@ -494,10 +494,29 @@
         const free = Number.isFinite(maximum) && Number.isFinite(used) ? maximum - used : Infinity;
         return { city, free };
       }).sort((a, b) => a.free - b.free || a.city.id.localeCompare(b.city.id));
-      let below = 0;
+      let below = 0, full = 0;
       for (const { city, free } of cities) {
         const pop = game.pops[city.id];
-        if (!routerBelowTarget(RG[pop.rgen || 0], model)) continue;
+        const current = RG[pop.rgen || 0];
+        if ((pop.rgen || 0) === target || routerBelowTarget(model, current)) {
+          if (!Number.isFinite(free) || free > 0) continue;
+          full++;
+          if (typeof ACT.addRouter !== 'function' || typeof routerCost !== 'function' ||
+              typeof RMAX === 'undefined' || !Number.isInteger(RMAX) || RMAX < 1) continue;
+          const generation = pop.rgen || 0, count = pop.routers || 1;
+          if (!Number.isInteger(count) || count < 1 || count >= RMAX) continue;
+          // Native quote includes the current model and extra chassis/cage costs.
+          const cost = routerCost(pop.rgen || 0, count);
+          if (!canSpendAutomatically(cost)) continue;
+          performAutomaticAction(() => ACT.addRouter({ city: city.id }));
+          if (S !== routerGame || S.pops[city.id]?.routers !== count + 1 ||
+              (S.pops[city.id]?.rgen || 0) !== generation || S.cash < settings.reserve) {
+            throw new Error('Router addition did not complete as quoted.');
+          }
+          routerStatus.textContent = `Added router ${count + 1} at ${label(city)} (${current.n}) for ${money.format(cost)}; ${free} free ports before addition.`;
+          return;
+        }
+        if (!routerBelowTarget(current, model)) continue;
         below++;
         if (pop.rupDay === S.day || modelFits(city.id, target)) continue;
         // swapCost includes all routers at this PoP and the native trade-in credit.
@@ -510,8 +529,8 @@
         routerStatus.textContent = `Upgraded ${label(city)} to ${model.n} for ${money.format(cost)}. Prioritised by fewest free ports${Number.isFinite(free) ? ` (${free} before upgrade)` : ' (port count unavailable)'}.`;
         return; // Progress one PoP per tick and recompute financials between swaps.
       }
-      routerStatus.textContent = below ? `${below} sites below ${model.n}; waiting for funds, profit, cooldowns or site requirements.` :
-        'No routers below the selected target.';
+      routerStatus.textContent = below || full ? `${below} sites below ${model.n}; ${full} sites at/above target with no free ports. Waiting for funds, profit, cooldowns, router limits or required game support.` :
+        'No routers below the selected target or full sites needing another router.';
     } catch (_) {
       routerEnable.checked = false;
       routerStatus.textContent = 'Router upgrades stopped: purchase or quote failed. Review the game before enabling again.';
