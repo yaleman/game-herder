@@ -6,7 +6,7 @@ const path = require('node:path');
 
 const script = fs.readFileSync(path.join(__dirname, '../series-of-tubes.user.js'), 'utf8');
 
-function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, ix = false, resilience = false, fibre = false, maintenance = false, owned = [], transit = [], routers = false, broadband = false } = {}) {
+function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, ix = false, resilience = false, fibre = false, maintenance = false, owned = [], transit = [], routers = false, broadband = false, peering = false, optics = false } = {}) {
   const elements = new Map();
   class Element {
     constructor(tag) {
@@ -35,6 +35,9 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
   const ixPorts = [];
   const routerUpgrades = [];
   const broadbandLaunches = [];
+  const routeServerCalls = [];
+  const peerAllCalls = [];
+  const opticalActions = [];
   let tick;
   const context = vm.createContext({
     document: {
@@ -57,7 +60,7 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
         context.after = originalAfter;
       }
     },
-    S: { cash, mode, pops: {}, myIx: {}, ixp: {}, links: [], ixn: {}, day: 100, transit },
+    S: { cash, mode, pops: {}, myIx: {}, ixp: {}, rs: {}, peers: {}, links: [], ixn: {}, day: 100, transit },
     R: { revMo: 20000, costMo: 10000 },
     CITIES: cities || [
       { id: 'small', name: 'Small', reg: 'EU', P: 20, cost: 10000 },
@@ -168,6 +171,30 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
       context.ACT.buyIx(q);
     };
   }
+  if (peering) {
+    context.NET = {
+      open: { pol: 'open' }, selective: { pol: 'selective' }, blocked: { pol: 'selective' },
+      tier1: { pol: 'restrictive' }, paid: { pol: 'paid' },
+    };
+    context.eligibleSelective = true;
+    context.ixMembers = () => Object.keys(context.NET);
+    context.peerOk = net => ({ ok: net === 'open' || (net === 'selective' && context.eligibleSelective) });
+    context.ixSessions = id => new Set(context.ixMembers(id).filter(net =>
+      context.S.peers[net + '@' + id] || (context.S.rs[id] && context.NET[net].pol === 'open')));
+    context.ACT.rs = ({ city }) => {
+      routeServerCalls.push(city);
+      context.S.rs[city] = !context.S.rs[city];
+      context.after();
+    };
+    context.ACT.peerAll = ({ city }) => {
+      peerAllCalls.push(city);
+      const active = context.ixSessions(city);
+      for (const net of context.ixMembers(city)) if (!active.has(net) && context.peerOk(net).ok) {
+        context.S.peers[net + '@' + city] = true;
+      }
+      context.after();
+    };
+  }
   if (routers) {
     context.RG = [
       { n: 'Rusty Router 9000', pn: '100G', cap: 400, cost: 0, cls: 0, lvl: 1, maxP: 1, maxLT: 1 },
@@ -207,6 +234,62 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
       context.after();
     };
   }
+  if (optics) {
+    context.OPT = {
+      slow: { n: '400ZR', g: 400, reach: 1500, cost: 12000, lvl: 2, rg: 1, sys: 'lite', modes: [[400,1500],[200,3000]] },
+      mid: { n: '800ZR', g: 800, reach: 900, cost: 22000, lvl: 3, rg: 2, sys: 'lite', modes: [[800,900],[400,1800],[200,3600]] },
+      fast: { n: '1.6T', g: 1600, reach: 4000, cost: 70000, lvl: 4, rg: 2, sys: 'roadm', modes: [[1600,4000],[800,7000],[400,12000]] },
+      ultra: { n: '3.2T', g: 3200, reach: 1500, cost: 130000, lvl: 8, rg: 4, sys: 'roadm', modes: [[3200,1500],[1600,4000],[800,7000],[400,12000]] },
+    };
+    context.RG = [{ n: 'Test router', pn: '3.2T', cls: 4, cap: 819200, maxP: 5, maxLT: 6 }];
+    context.opticLevel = 8;
+    context.techOk = (_kind, _id, level) => level <= context.opticLevel;
+    context.REGEN_MAX = 8; context.REGEN_COST = 30000; context.REGEN_CH = 0.5;
+    context.optMode = (o, l) => {
+      const span = Math.ceil(l.km / ((l.regen || 0) + 1));
+      const mode = context.OPT[o].modes.find(([, reach]) => span <= reach * (l.sub ? 1.5 : 1));
+      return mode ? { g: mode[0] } : null;
+    };
+    context.optG = (o, l) => context.optMode(o, l)?.g || 0;
+    context.optCost = o => context.OPT[o].cost;
+    context.chPorts = () => 1;
+    context.portsUsed = city => (context.S.pops[city]?.usedPorts || 0) + context.S.links.reduce((sum,l) =>
+      sum + (l.a === city || l.b === city ? (l.ch || []).length : 0), 0);
+    context.portsMax = city => context.S.pops[city]?.maxPorts ?? 64;
+    context.mwG = l => l.reserved || 0;
+    context.mwShort = (l, ch) => context.mwG(l) && ch.reduce((sum,o) => sum + context.optG(o,l),0) <= context.mwG(l) ? 'Wholesale commitment' : '';
+    context.chWhy = (l,o) => {
+      const O = context.OPT[o];
+      return !context.techOk('opt',o,O.lvl) || (O.sys === 'roadm' && !['roadm','cl'].includes(l.sys)) ||
+        !context.optMode(o,l) || (l.ch || []).length >= (l.maxChannels ?? 64) ||
+        [l.a,l.b].some(c => (context.S.pops[c]?.routerClass ?? 4) < O.rg) ? 'Not installable' : '';
+    };
+    context.chCost = (l,o) => Math.round(context.optCost(o) * ((l.regen || 0) * 0.5 + (context.S.spares?.[o] ? 0 : 1)));
+    context.borderShut = l => !!l.borderBlocked;
+    context.popUp = city => !!context.S.pops[city] && !(context.S.pops[city].down > context.S.day);
+    context.R.load = {};
+    context.S.spares = {};
+    context.ACT.addCh = ({id,o}) => {
+      const l = context.S.links.find(l => l.id === id), cost = context.chCost(l,o);
+      if (context.chWhy(l,o) || context.S.cash < cost) return;
+      opticalActions.push({ add: o, id }); context.S.cash -= cost;
+      if (context.S.spares[o]) context.S.spares[o]--;
+      (l.ch || (l.ch = [])).push(o); context.after();
+    };
+    context.ACT.rmCh = ({id,o}) => {
+      const l = context.S.links.find(l => l.id === id), at = l.ch.lastIndexOf(o);
+      if (at < 0 || context.mwShort(l,l.ch.filter((_,i) => i !== at))) return;
+      opticalActions.push({ remove: o, id }); l.ch.splice(at,1);
+      context.S.spares[o] = (context.S.spares[o] || 0) + 1; context.after();
+    };
+    context.ACT.regen = ({id}) => {
+      const l = context.S.links.find(l => l.id === id);
+      const cost = 30000 + Math.round((l.ch || []).reduce((sum,o) => sum + context.optCost(o),0) * 0.5);
+      if (l.sub || context.S.cash < cost) return;
+      opticalActions.push({ regen: true, id }); context.S.cash -= cost;
+      l.regen = (l.regen || 0) + 1; context.after();
+    };
+  }
   context.ACT.cancelTransit = ({ id, ok }) => {
     assert.equal(ok, true);
     context.S.transit = context.S.transit.filter(connection => connection.id !== id);
@@ -217,7 +300,7 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
   vm.runInContext(script, context);
   const control = suffix => elements.get(`game-herder-tubes-${suffix}`);
   const enable = () => { control('auto-buy').checked = true; control('auto-buy').listeners.change(); };
-  return { context, purchases, exchanges, upgrades, renderedViews, fibreOrders, ixPorts, routerUpgrades, broadbandLaunches, control, enable, tick: () => tick(), storage };
+  return { context, purchases, exchanges, upgrades, renderedViews, fibreOrders, ixPorts, routerUpgrades, broadbandLaunches, routeServerCalls, peerAllCalls, opticalActions, control, enable, tick: () => tick(), storage };
 }
 
 test('reserve choices and default; purchases require opt-in and checkbox stops them', () => {
@@ -1478,4 +1561,307 @@ test('other automated purchases continue preserving the reserve', () => {
   const app = setup({ cash: 1e6, saved: { reserve: 5000000 } });
   app.enable();
   assert.equal(app.purchases.length, 0);
+});
+
+
+test('new local IX port enables route server and eligible peers without buying PNIs', () => {
+  const app = ixSetup({ peering: true });
+  app.enable();
+  assert.equal(app.context.S.rs.site, true);
+  assert.equal(app.context.S.peers['selective@site'], true);
+  assert.equal(app.context.S.peers['blocked@site'], undefined);
+  assert.equal(app.context.S.peers['tier1@site'], undefined);
+  assert.equal(app.context.S.peers['paid@site'], undefined);
+  assert.deepEqual([...app.context.ixSessions('site')], ['open', 'selective']);
+  assert.equal(app.context.S.cash, 996000); // Only the 400G port costs money.
+  assert.match(app.control('ix-peering').textContent, /route server enabled; 2 sessions/);
+});
+
+test('existing highest-speed local IX gets peering configured without another port purchase', () => {
+  const app = ixSetup({ peering: true });
+  app.context.S.ixp.site = 3;
+  app.enable();
+  assert.equal(app.ixPorts.length, 0);
+  assert.deepEqual(app.routeServerCalls, ['site']);
+  assert.deepEqual(app.peerAllCalls, ['site']);
+  assert.equal(app.context.S.cash, 1000000);
+});
+
+test('repeated scans never toggle an enabled route server off or re-request established peers', () => {
+  const app = ixSetup({ peering: true });
+  app.context.S.ixp.site = 2;
+  app.enable();
+  app.tick(); app.tick();
+  assert.deepEqual(app.routeServerCalls, ['site']);
+  assert.deepEqual(app.peerAllCalls, ['site']);
+  assert.equal(app.context.S.rs.site, true);
+});
+
+test('free peering works on existing low-speed port even when the reserve prevents upgrading it', () => {
+  const app = ixSetup({ peering: true, cash: 1000, saved: { reserve: 5000000 } });
+  app.context.S.ixp.site = 0;
+  app.enable();
+  assert.equal(app.context.S.ixp.site, 0);
+  assert.equal(app.context.S.rs.site, true);
+  assert.equal(app.context.S.peers['selective@site'], true);
+  assert.equal(app.context.S.cash, 1000);
+});
+
+test('peering honours master checkbox, profit guard, main local IX scope and owned-IX exemption', () => {
+  const app = ixSetup({ peering: true });
+  app.context.S.ixp.site = 2;
+  app.tick();
+  assert.equal(app.routeServerCalls.length, 0);
+  app.context.R.revMo = 0;
+  app.enable(); app.tick();
+  assert.equal(app.routeServerCalls.length, 0);
+  app.context.R.revMo = 20000;
+  app.context.S.myIx.site = {};
+  app.tick();
+  assert.equal(app.routeServerCalls.length, 0);
+  delete app.context.S.myIx.site;
+  delete app.context.S.ixp.site;
+  app.context.S.ixp['site~extra'] = 3;
+  app.context.S.cash = 0;
+  app.tick();
+  assert.equal(app.routeServerCalls.length, 0);
+});
+
+test('selective peers are retried when their eligibility changes', () => {
+  const app = ixSetup({ peering: true });
+  app.context.S.ixp.site = 2;
+  app.context.eligibleSelective = false;
+  app.enable();
+  assert.equal(app.context.S.peers['selective@site'], undefined);
+  assert.equal(app.peerAllCalls.length, 0);
+  app.context.eligibleSelective = true;
+  app.tick();
+  assert.deepEqual(app.peerAllCalls, ['site']);
+  assert.equal(app.context.S.peers['selective@site'], true);
+});
+
+test('route-server and peer batch preserve the selected view and refresh once', () => {
+  const app = ixSetup({ peering: true });
+  app.context.S.ixp.site = 2;
+  const original = { ...app.context.UI };
+  app.enable();
+  assert.deepEqual(app.context.UI, original);
+  assert.equal(app.renderedViews.length, 1);
+});
+
+test('failed route-server activation stops IX automation instead of silently leaving an empty port', () => {
+  const app = ixSetup({ peering: true });
+  app.context.S.ixp.site = 2;
+  app.context.ACT.rs = () => {};
+  app.enable();
+  assert.equal(app.control('auto-buy').checked, false);
+  assert.match(app.control('ix-status').textContent, /peering setup failed/);
+});
+
+
+test('peering rechecks profit after a new IX port is purchased', () => {
+  const app = ixSetup({ peering: true });
+  const buy = app.context.ACT.buyIx;
+  app.context.ACT.buyIx = args => { buy(args); app.context.R.revMo = 0; };
+  app.enable();
+  assert.equal(app.ixPorts.length, 1);
+  assert.equal(app.routeServerCalls.length, 0);
+  app.context.R.revMo = 20000;
+  app.tick();
+  assert.deepEqual(app.routeServerCalls, ['site']);
+});
+
+
+function opticalSetup({ link = {}, load = 0, ...options } = {}) {
+  const app = setup({ optics: true, cash: 1e8, owned: ['small','alpha'], ...options });
+  const fibre = { id: 'df', a: 'small', b: 'alpha', kind: 'df', sys: 'roadm', km: 100,
+    ready: 0, regen: 0, ch: [], ...link };
+  app.context.S.links.push(fibre);
+  if (load !== null) app.context.R.load.df = load;
+  return { ...app, fibre };
+}
+function enableOptics(app) {
+  app.control('optics-enable').checked = true;
+  app.control('optics-enable').listeners.change();
+}
+
+test('optics monitor starts off and excludes leased waves and fabric circuits', () => {
+  const app = opticalSetup();
+  app.tick();
+  assert.equal(app.opticalActions.length, 0);
+  app.context.S.links = [{ ...app.fibre, kind: 'wave' }, { ...app.fibre, id:'vxc', kind:'vxc' }];
+  enableOptics(app); app.tick();
+  assert.equal(app.opticalActions.length, 0);
+  assert.match(app.control('optics-status').textContent, /No dark-fibre links/);
+});
+
+test('unlit completed owned or leased dark fibre gets the fastest compatible optic', () => {
+  for (const own of [true,false]) {
+    const app = opticalSetup({ link: { own } });
+    enableOptics(app); app.tick();
+    assert.deepEqual(app.fibre.ch, ['ultra']);
+    assert.match(app.control('optics-activity').textContent, /3.2T/);
+  }
+});
+
+test('terrestrial regeneration grows only to the count required for full fastest speed', () => {
+  const app = opticalSetup({ link: { km: 12000 } });
+  enableOptics(app);
+  for (let i = 0; i < 7; i++) app.tick();
+  assert.equal(app.fibre.regen, 7);
+  assert.equal(app.fibre.ch.length, 0);
+  app.tick();
+  assert.deepEqual(app.fibre.ch, ['ultra']);
+  app.tick();
+  assert.equal(app.fibre.regen, 7);
+  assert.equal(app.context.optG('ultra', app.fibre), 3200);
+});
+
+test('subsea fibre uses attainable optics without attempting unsupported regeneration', () => {
+  const app = opticalSetup({ link: { sub: true, km: 6000 } });
+  enableOptics(app); app.tick();
+  assert.equal(app.fibre.regen, 0);
+  assert.deepEqual(app.fibre.ch, ['fast']);
+  assert.equal(app.opticalActions.some(x => x.regen), false);
+});
+
+test('slow optics are removed first when a fast optic can safely carry the traffic', () => {
+  const app = opticalSetup({ link: { ch: ['slow','ultra','ultra'] }, load: 1000 });
+  enableOptics(app); app.tick();
+  assert.deepEqual(app.opticalActions[0], { remove:'slow', id:'df' });
+  assert.equal(app.context.S.spares.slow, 1);
+});
+
+test('migration returns removable slow optics before spending, then consolidates onto a single fast optic', () => {
+  const app = opticalSetup({ link: { ch: ['slow','slow'] }, load: 200 });
+  enableOptics(app); app.tick(); app.tick(); app.tick();
+  assert.deepEqual(app.opticalActions, [{remove:'slow',id:'df'}, {add:'ultra',id:'df'}, {remove:'slow',id:'df'}]);
+  assert.deepEqual(app.fibre.ch, ['ultra']);
+});
+
+test('loaded slow optics stay until a faster replacement is installed', () => {
+  const app = opticalSetup({ link: { ch: ['slow','slow'] }, load: 500 });
+  enableOptics(app); app.tick();
+  assert.deepEqual(app.opticalActions[0], { add:'ultra', id:'df' });
+  app.tick(); app.tick();
+  assert.deepEqual(app.fibre.ch, ['ultra']);
+});
+
+test('capacity grows only above 65% and does not oscillate back below 50%', () => {
+  const boundary = opticalSetup({ link: { ch: ['ultra'] }, load: 2080 });
+  enableOptics(boundary); boundary.tick();
+  assert.equal(boundary.opticalActions.length, 0);
+  const app = opticalSetup({ link: { ch: ['ultra'] }, load: 2081 });
+  enableOptics(app); app.tick(); app.tick(); app.tick();
+  assert.deepEqual(app.fibre.ch, ['ultra','ultra']);
+  assert.deepEqual(app.opticalActions, [{add:'ultra',id:'df'}]);
+});
+
+test('under-50% pruning stops before the remaining optics would exceed 65% utilisation', () => {
+  const app = opticalSetup({ link: { ch: ['ultra','ultra','ultra','ultra'] }, load: 4000 });
+  enableOptics(app); app.tick(); app.tick(); app.tick();
+  assert.equal(app.fibre.ch.length, 2);
+  assert.equal(app.opticalActions.length, 2);
+  const idle = opticalSetup({ link: { ch: ['ultra'] }, load: 0 });
+  enableOptics(idle); idle.tick();
+  assert.equal(idle.fibre.ch.length, 1);
+});
+
+test('native wholesale commitments and missing load measurements prevent unsafe pruning', () => {
+  const wholesale = opticalSetup({ link: { ch: ['ultra','ultra'], reserved: 4800 }, load: 500 });
+  enableOptics(wholesale); wholesale.tick();
+  assert.equal(wholesale.opticalActions.length, 0);
+  const unmeasured = opticalSetup({ link: { ch: ['ultra','ultra'] }, load: null });
+  enableOptics(unmeasured); unmeasured.tick();
+  assert.equal(unmeasured.opticalActions.length, 0);
+});
+
+test('outages and construction never trigger optical resize decisions', () => {
+  for (const condition of [{ cut: 200 }, { eqDown: 200 }, { deg: 200 }, { loss: { until:200 } },
+    { chFail: { until:200 } }, { borderBlocked: true }, { ready: 200 }]) {
+    const app = opticalSetup({ link: { ch: ['slow','ultra'], ...condition } });
+    enableOptics(app); app.tick();
+    assert.equal(app.opticalActions.length, 0);
+  }
+});
+
+test('router and line-system limits constrain fastest optics and full channel slots do not interrupt service', () => {
+  const router = opticalSetup();
+  router.context.S.pops.small.routerClass = 2;
+  enableOptics(router); router.tick();
+  assert.deepEqual(router.fibre.ch, ['fast']);
+  const lite = opticalSetup({ link: { sys: 'lite' } });
+  enableOptics(lite); lite.tick();
+  assert.deepEqual(lite.fibre.ch, ['mid']);
+  const full = opticalSetup({ link: { ch: ['slow','slow'], maxChannels: 2 }, load: 500 });
+  enableOptics(full); full.tick();
+  assert.equal(full.opticalActions.length, 0);
+  assert.deepEqual(full.fibre.ch, ['slow','slow']);
+});
+
+test('regen quote includes all installed channel hardware and preserves the reserve', () => {
+  const app = opticalSetup({ cash: 209999, link: { ch: ['ultra','ultra'], km:6000 }, load:1000 });
+  enableOptics(app); app.tick();
+  assert.equal(app.opticalActions.length, 0);
+  app.context.S.cash++;
+  app.tick();
+  assert.equal(app.fibre.regen, 1);
+  assert.equal(app.context.S.cash, 50000);
+});
+
+test('optical additions reuse spares and cannot exceed endpoint router port capacity', () => {
+  const spare = opticalSetup({ cash: 50000 });
+  spare.context.S.spares.ultra = 1;
+  enableOptics(spare); spare.tick();
+  assert.deepEqual(spare.fibre.ch, ['ultra']);
+  assert.equal(spare.context.S.cash, 50000);
+  assert.equal(spare.context.S.spares.ultra, 0);
+  const ports = opticalSetup();
+  ports.context.S.pops.small.usedPorts = 64;
+  enableOptics(ports); ports.tick();
+  assert.equal(ports.opticalActions.length, 0);
+});
+
+test('optics monitor respects profit, manual work, game changes and failed native actions', () => {
+  const app = opticalSetup();
+  enableOptics(app);
+  app.context.R.revMo = 0; app.tick();
+  assert.equal(app.opticalActions.length, 0);
+  app.context.R.revMo = 20000;
+  app.context.UI.pending = { a:'manual', b:'build' }; app.tick();
+  assert.equal(app.opticalActions.length, 0);
+  app.context.UI.pending = null;
+  app.context.S = { ...app.context.S }; app.tick();
+  assert.equal(app.control('optics-enable').checked, false);
+  const failure = opticalSetup();
+  failure.context.ACT.addCh = () => {};
+  enableOptics(failure); failure.tick();
+  assert.equal(failure.control('optics-enable').checked, false);
+  assert.match(failure.control('optics-status').textContent, /stopped/);
+});
+
+
+test('optics monitor waits for current routing results and site-level outages', () => {
+  const app = opticalSetup({ link: { ch: ['slow','ultra'] }, load:0 });
+  enableOptics(app);
+  app.context.RW = { job:{ off:false } };
+  app.tick();
+  assert.equal(app.opticalActions.length, 0);
+  assert.match(app.control('optics-status').textContent, /routing calculation/);
+  app.context.RW.job = null;
+  app.context.siteDown = () => true;
+  app.tick();
+  assert.equal(app.opticalActions.length, 0);
+});
+
+test('exactly 50% does not prune and unreachable full-speed optics use the best attainable rate', () => {
+  const boundary = opticalSetup({ link:{ ch:['ultra','ultra'] },load:3200 });
+  enableOptics(boundary); boundary.tick();
+  assert.equal(boundary.opticalActions.length, 0);
+  const long = opticalSetup({link:{km:30000}});
+  enableOptics(long);
+  for (let i=0;i<8;i++) long.tick();
+  assert.equal(long.fibre.regen, 7);
+  assert.deepEqual(long.fibre.ch, ['fast']);
+  assert.equal(long.context.optG('fast',long.fibre), 1600);
 });

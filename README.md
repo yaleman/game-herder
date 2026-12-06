@@ -74,7 +74,7 @@ its standard router configuration and normal save behavior.
   expansion and IX spending resume. Newly created endpoints join later scans,
   so a timer tick never recursively expands the whole network.
 - While automation is enabled, IX maintenance scans owned PoPs each second and
-  makes up to **five IX purchases per tick**, skipping completed or blocked sites
+  updates up to **five IX sites per tick**, skipping completed or blocked sites
   immediately. A rotating cursor continues through the network across batches.
   New PoPs finish their nearby-link attempts before any IX purchases. It starts
   an owned IX where allowed, otherwise joins or upgrades the city's **main local
@@ -169,3 +169,53 @@ and remaining sites, waits and launch failures. Cash waits identify the cheapest
 launch, its required balance and exact shortfall, explicitly stating that the
 reserve does not apply to broadband; profit
 and unavailable-quote blockers are reported separately. A failed launch disables the checkbox.
+
+
+### IX peering setup
+
+With PoP automation enabled, IX maintenance also configures peering on each
+purchased **main local Internet IX** port, including ports already present in a
+loaded save. It enables the route server once for open members, then requests
+all further sessions currently permitted by the game's peering rules. Selective
+peers are revisited on later scans as traffic and eligibility change. It never
+orders a PNI or requests sessions forbidden by the game.
+
+This free setup can run even when the reserve prevents buying a faster port;
+positive profit is still required. Up to five IX sites are updated per tick,
+preserving your selected site and tab. The IX peering readout shows the last
+configured exchange and its established-session count. Extra IXs are excluded.
+Owned exchanges are left alone because the game automatically establishes their
+qualifying member sessions. A failed setup stops PoP automation and reports it.
+
+
+### Dark-fibre optics monitor
+
+**Automatically optimise dark-fibre optics** independently monitors owned and
+leased dark fibre. It excludes leased waves and fabric circuits. The checkbox
+starts off after reload and disables itself when a different network is loaded.
+It makes at most one hardware change per tick using normal game actions,
+preserving your selected site/tab. Positive profit is required; optic purchases
+and regeneration preserve the cash reserve. Removed optics go into spares.
+
+- Prioritise safe removal of slower optics, aiming for fewer active channels.
+  A replacement is installed before removing old channels if existing capacity
+  cannot safely carry the load without them.
+- Pick the fastest reachable unlocked optic compatible with the existing
+  endpoint routers and line system. Add only the terrestrial regeneration sites
+  needed to achieve its best attainable rate, within the game's limit. The full
+  regeneration quote includes extra hardware for all installed channels.
+- Subsea links cannot receive regeneration sites in the game, so use the fastest
+  attainable rate with their existing reach upgrades instead.
+- Above **65%** utilisation, add another fastest compatible optic if funds,
+  channel slots and router ports permit. Unlit completed links get an initial optic.
+- Below **50%**, remove excess channels only if the remaining capacity stays
+  at or below **65%** utilisation. Slower channels may also be removed first at
+  higher utilisation when that same headroom check passes. Keep at least one
+  working optic and protect wholesale commitments.
+
+The monitor leaves optics unchanged during construction, outages, equipment
+failures, degraded service or an in-progress routing calculation. It requires a
+valid traffic measurement before pruning. It does not upgrade endpoint routers,
+line systems, fibre pairs or subsea reach hardware; blocked requirements appear
+in its status. Router upgrades can be enabled separately. The last successful
+optical change remains visible, and a failed action stops the monitor.
