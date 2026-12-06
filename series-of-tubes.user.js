@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.2.12
+// @version      0.2.13
 // @description  Check cash and PoPs, and optionally buy PoPs while keeping a cash reserve.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
@@ -435,7 +435,6 @@
 
   let routerCatalogue;
   let routerGame;
-  let routerCursor = 0;
   function syncRouterModels() {
     const available = typeof RG !== 'undefined' && Array.isArray(RG) && RG.length > 0;
     routerEnable.disabled = routerSelect.disabled = !available;
@@ -477,6 +476,7 @@
     if (gameDialogOpen()) { routerStatus.textContent = 'Router upgrades waiting for manual work to close.'; return; }
     if (typeof RG === 'undefined' || typeof techOk !== 'function' ||
         typeof modelFits !== 'function' || typeof swapCost !== 'function' ||
+        typeof portsUsed !== 'function' || typeof portsMax !== 'function' ||
         typeof ACT === 'undefined' || typeof ACT.upRouter !== 'function' ||
         typeof opsQuiet !== 'function' || typeof after !== 'function') {
       routerStatus.textContent = 'Router upgrades unavailable in this game version.';
@@ -489,11 +489,14 @@
         routerStatus.textContent = `Waiting for ${model.n} to unlock.`;
         return;
       }
-      const cities = game.cities.filter(city => Object.hasOwn(game.pops, city.id));
+      const cities = game.cities.filter(city => Object.hasOwn(game.pops, city.id)).map(city => {
+        const maximum = portsMax(city.id), used = portsUsed(city.id);
+        const free = Number.isFinite(maximum) && Number.isFinite(used) ? maximum - used : Infinity;
+        return { city, free };
+      }).sort((a, b) => a.free - b.free || a.city.id.localeCompare(b.city.id));
       let below = 0;
-      for (let checked = 0; checked < cities.length; checked++) {
-        routerCursor %= cities.length;
-        const city = cities[routerCursor++], pop = game.pops[city.id];
+      for (const { city, free } of cities) {
+        const pop = game.pops[city.id];
         if (!routerBelowTarget(RG[pop.rgen || 0], model)) continue;
         below++;
         if (pop.rupDay === S.day || modelFits(city.id, target)) continue;
@@ -504,7 +507,7 @@
         if (S !== routerGame || S.pops[city.id]?.rgen !== target || S.cash < settings.reserve) {
           throw new Error('Router replacement did not complete as quoted.');
         }
-        routerStatus.textContent = `Upgraded ${label(city)} to ${model.n} for ${money.format(cost)}.`;
+        routerStatus.textContent = `Upgraded ${label(city)} to ${model.n} for ${money.format(cost)}. Prioritised by fewest free ports${Number.isFinite(free) ? ` (${free} before upgrade)` : ' (port count unavailable)'}.`;
         return; // Progress one PoP per tick and recompute financials between swaps.
       }
       routerStatus.textContent = below ? `${below} sites below ${model.n}; waiting for funds, profit, cooldowns or site requirements.` :
@@ -1220,7 +1223,6 @@
   add(content, 'small', 'Router replacements can briefly interrupt single-router sites.');
   routerEnable.addEventListener('change', () => {
     routerGame = typeof S === 'undefined' ? undefined : S;
-    routerCursor = 0;
     routerStatus.textContent = routerEnable.checked ? 'Router upgrades enabled; checking on the next tick.' : 'Router upgrades disabled.';
   });
   routerSelect.addEventListener('change', () => {
@@ -1230,7 +1232,6 @@
       return;
     }
     settings.routerTarget = value;
-    routerCursor = 0;
     saveSettings();
   });
   const broadbandRow = add(content, 'p');

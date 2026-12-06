@@ -122,7 +122,10 @@ when a different network is loaded. This checkbox works independently of the
 PoP/link/IX automation checkbox.
 
 Herder upgrades one eligible PoP per second directly to the selected model,
-replacing all routers at that site together. It uses the game's full replacement
+replacing all routers at that site together. Sites with the fewest available
+router ports are upgraded first, using the game's current port capacity minus
+ports used, recalculated every tick. Ties use city ID; unavailable port counts
+come last. Blocked sites are skipped so other eligible sites can progress. It uses the game's full replacement
 quote, including router count and trade-in, and respects the cash reserve and
 built-in profitability rule. Routers already at or above the selected forwarding
 capacity are left alone, and port/line classes cannot be reduced. It skips

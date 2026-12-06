@@ -205,6 +205,8 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
       { n: 'The Router at the End of the Universe', pn: '3.2T', cap: 819200, cost: 3000000, cls: 4, lvl: 13, maxP: 5, maxLT: 6, badge: 'U' },
       { n: 'Mikrowtik CCR 3.2T', pn: '3.2T', cap: 51200, cost: 45000, cls: 4, lvl: 11, maxP: 5, maxLT: 6, badge: 'M' },
     ];
+    context.portsUsed = city => context.S.pops[city].usedPorts || 0;
+    context.portsMax = city => context.S.pops[city].maxPorts ?? 16;
     context.routerLevel = 13;
     context.techOk = (_kind, _id, level) => level <= context.routerLevel;
     context.modelFits = city => context.S.pops[city].incompatible ? 'Incompatible' : '';
@@ -1203,7 +1205,7 @@ test('router selection supports same-port-class Universe upgrade and skips stron
   enableRouters(app);
   app.tick();
   app.tick();
-  assert.deepEqual(app.routerUpgrades, [{ city: 'small', g: 5 }, { city: 'alpha', g: 5 }]);
+  assert.deepEqual(app.routerUpgrades, [{ city: 'alpha', g: 5 }, { city: 'small', g: 5 }]);
   app.control('router-target').change('2');
   app.tick();
   assert.equal(app.routerUpgrades.length, 2);
@@ -1963,4 +1965,38 @@ test('minimum-link gate ignores sites with no eligible owned land peer', () => {
   app.enable();
   assert.doesNotMatch(app.control('link-status').textContent,/Link existing PoPs before expansion/);
   assert.ok(app.fibreOrders.some(link => !['origin','n1'].includes(link.b)));
+});
+
+
+test('router upgrades prioritise the fewest free ports and recalculate before each swap', () => {
+  const app = setup({ routers:true,cash:1e8,owned:['small','zulu','alpha'] });
+  Object.assign(app.context.S.pops.small,{maxPorts:100,usedPorts:90});
+  Object.assign(app.context.S.pops.alpha,{maxPorts:10,usedPorts:10});
+  Object.assign(app.context.S.pops.zulu,{maxPorts:20,usedPorts:19});
+  enableRouters(app);app.tick();
+  assert.equal(app.routerUpgrades[0].city,'alpha');
+  assert.match(app.control('router-status').textContent,/fewest free ports \(0 before upgrade\)/);
+  app.context.S.pops.small.usedPorts=101;
+  app.tick();assert.equal(app.routerUpgrades[1].city,'small');
+  app.tick();assert.equal(app.routerUpgrades[2].city,'zulu');
+});
+
+test('blocked low-port sites do not prevent eligible router upgrades elsewhere', () => {
+  const app = setup({routers:true,cash:1e8,owned:['small','alpha','zulu']});
+  Object.assign(app.context.S.pops.small,{usedPorts:16,incompatible:true});
+  Object.assign(app.context.S.pops.alpha,{usedPorts:15,rupDay:app.context.S.day});
+  Object.assign(app.context.S.pops.zulu,{usedPorts:14});
+  enableRouters(app);app.tick();
+  assert.equal(app.routerUpgrades[0].city,'zulu');
+  app.context.S.pops.small.incompatible=false;
+  app.tick();assert.equal(app.routerUpgrades[1].city,'small');
+});
+
+test('unknown router port counts sort after measured sites and ties are deterministic', () => {
+  const app = setup({routers:true,cash:1e8,owned:['small','alpha','zulu']});
+  app.context.portsMax = city => city === 'alpha' ? NaN : 16;
+  enableRouters(app);app.tick();
+  assert.equal(app.routerUpgrades[0].city,'small');
+  app.tick();assert.equal(app.routerUpgrades[1].city,'zulu');
+  app.tick();assert.equal(app.routerUpgrades[2].city,'alpha');
 });
