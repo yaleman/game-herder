@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.2.19
+// @version      0.2.20
 // @description  Manage PoPs, links and network hardware with optional automation and a cash reserve.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
@@ -639,8 +639,18 @@
     return reachable;
   }
 
+  function connectedOwnedPeers() {
+    const connected = new Set();
+    for (const link of S.links || []) {
+      if (link.a === link.b || !Object.hasOwn(S.pops, link.a) || !Object.hasOwn(S.pops, link.b) ||
+          !(configuredLinkCapacity(link) > 0)) continue;
+      connected.add(link.a);
+      connected.add(link.b);
+    }
+    return connected;
+  }
+
   let broadbandGame;
-  let broadbandCursor = 0;
   function canLaunchBroadband(cost) {
     const game = currentGame();
     // Broadband is the deliberate exception to the reserve: only require positive
@@ -672,14 +682,18 @@
       return;
     }
     try {
+      // Use current native Tier 1 status, never the historical victory flag.
+      const tierOne = typeof isTier1 === 'function' && isTier1();
       const cities = game.cities.filter(city => Object.hasOwn(game.pops, city.id) && !game.pops[city.id].bb);
-      if (!cities.length) { broadbandStatus.textContent = 'All owned PoPs already have broadband.'; return; }
-      const reachable = transitReachIgnoringOutages();
+      if (!cities.length) { broadbandStatus.textContent = `${tierOne ? 'Tier 1: ' : ''}All owned PoPs already have broadband.`; return; }
+      const reachable = tierOne ? connectedOwnedPeers() : transitReachIgnoringOutages();
+      const direct = new Set((S.transit || []).map(connection => connection.city));
+      // Direct transit needs no network-path inference; process these PoPs first.
+      cities.sort((a, b) => Number(direct.has(b.id)) - Number(direct.has(a.id)) || a.id.localeCompare(b.id));
       let eligible = 0, unavailableQuotes = 0;
+      const launched = [];
       let cheapest;
-      for (let checked = 0; checked < cities.length; checked++) {
-        broadbandCursor %= cities.length;
-        const city = cities[broadbandCursor++];
+      for (const city of cities) {
         if (settings.broadbandAccess !== BroadbandAccess.Yolo && !reachable.has(city.id)) continue;
         eligible++;
         const cost = bbCost(city.id);
@@ -690,13 +704,16 @@
         if (S !== broadbandGame || !S.pops[city.id]?.bb || (!Number.isFinite(S.cash) || S.cash < 0)) {
           throw new Error('Broadband launch did not complete as quoted.');
         }
-        broadbandStatus.textContent = `Enabled broadband in ${label(city)} for ${money.format(cost)}. Scanned owned PoPs without broadband; ${cities.length - 1} remaining.`;
+        launched.push({ city, cost });
+      }
+      if (launched.length) {
+        broadbandStatus.textContent = `Enabled broadband at ${launched.length} PoPs: ${launched.slice(0, 5).map(({ city, cost }) => `${label(city)} for ${money.format(cost)}${tierOne ? ' (Tier 1 connected peer)' : direct.has(city.id) ? ' (direct transit)' : ''}`).join('; ')}${launched.length > 5 ? `; and ${launched.length - 5} more` : ''}. ${cities.length - launched.length} owned PoPs still without broadband; all owned PoPs without broadband scanned this cycle.`;
         return;
       }
-      const mode = broadbandModes.find(entry => entry.value === settings.broadbandAccess).label;
+      const mode = tierOne && settings.broadbandAccess !== BroadbandAccess.Yolo ? 'Tier 1 connected-peer' : broadbandModes.find(entry => entry.value === settings.broadbandAccess).label;
       const summary = `${cities.length} owned PoPs without broadband; ${eligible} eligible in ${mode} mode. `;
       if (!eligible) {
-        broadbandStatus.textContent = summary + 'Waiting for qualifying transit access.';
+        broadbandStatus.textContent = summary + (tierOne ? 'Waiting for a completed, lit link to another owned PoP; transit is not required at Tier 1.' : 'Waiting for qualifying transit access.');
         return;
       }
       const reasons = [];
@@ -1035,7 +1052,10 @@
       if (autoLinks.checked && (typeof S === 'undefined' || S !== linksGame)) { autoLinks.checked = false; linkSweep = undefined; }
       if (resilienceEnable.checked && (typeof S === 'undefined' || S !== resilienceGame)) resilienceEnable.checked = false;
       if (exchangeEnable.checked && (typeof S === 'undefined' || S !== exchangeGame)) exchangeEnable.checked = false;
-      // Router work can unblock optical repairs; new demand and expansion wait.
+      // Broadband has its own cash/profit/access rules and must not starve behind
+      // optics work, construction, router purchases or PoP/link scan batches.
+      checkBroadband();
+      // Router work can unblock optical repairs; expansion waits for capacity.
       checkRouterUpgrades();
       const capacity = checkOpticalLinks();
       if (capacity === CapacityScan.Pending || capacity === CapacityScan.Failed) {
@@ -1046,7 +1066,6 @@
         if (exchangeEnable.checked) exchangeStatus.textContent = queued;
         return;
       }
-      checkBroadband();
       // Finish a complete existing-PoP link pass before expansion or IX spending.
       const linksComplete = checkMinimumConnectivity() && checkLinkMaintenance();
       if (!linksComplete) {
@@ -1480,14 +1499,12 @@
   broadbandStatus.setAttribute('aria-live', 'polite');
   broadbandEnable.addEventListener('change', () => {
     broadbandGame = typeof S === 'undefined' ? undefined : S;
-    broadbandCursor = 0;
     broadbandStatus.textContent = broadbandEnable.checked ? 'Broadband enabled; scanning on the next tick.' : 'Broadband automation disabled.';
   });
   broadbandSelect.addEventListener('change', () => {
     const mode = broadbandModes.find(entry => entry.key === broadbandSelect.value);
     if (!mode) { broadbandSelect.value = broadbandModes.find(entry => entry.value === settings.broadbandAccess).key; return; }
     settings.broadbandAccess = mode.value;
-    broadbandCursor = 0;
     saveSettings();
   });
   const opticsEnable = automationButton('optics-enable');

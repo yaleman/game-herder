@@ -197,11 +197,23 @@ channels still need to be installed before the dark fibre can carry traffic.
 and a **Direct / Indirect / YOLO** dropdown. Direct is the default; the selected
 mode is saved, while automatic purchases start off on reload and stop when a
 different network is loaded. Each tick scans owned PoPs without broadband and
-launches at most one eligible site using the game's normal action and quote.
+processes every eligible site using the game's normal action and quote.
+PoPs with direct local transit are checked first, ahead of indirect/YOLO-only
+candidates. Every cycle runs this scan before optics and router spending, so
+capacity repairs and long maintenance queues cannot starve broadband activation.
+Profit and the full launch price are rechecked after every launch.
 
 - **Direct:** requires a transit connection at that PoP.
 - **Indirect:** also accepts a path through your network to an owned PoP with transit.
 - **YOLO:** does not require transit or a network path.
+- **Tier 1 override:** when the game's current `isTier1()` check succeeds,
+  Direct and Indirect instead accept any owned PoP with a completed, usable link
+  to another owned PoP. Transit is no longer required. Lit dark fibre, leased
+  waves and fabric circuits count; unfinished, unlit, out-of-reach, fully reserved,
+  self-loop and non-owned-peer links do not. Temporary outages are still ignored.
+  The status names the Tier 1 rule. This is reevaluated each cycle; a historical
+  victory flag alone does not enable it. YOLO retains its explicit unrestricted
+  access rule. Full launch costs and positive cash/profit still apply.
 
 These checks intentionally ignore temporary site, transit and link outages.
 Indirect paths still require completed links with configured usable capacity:
@@ -244,7 +256,8 @@ qualifying member sessions. A failed setup pauses site automation and reports it
 leased dark fibre. It excludes leased waves and fabric circuits. The toggle
 starts off after reload and disables itself when a different network is loaded.
 While this monitor is enabled, existing-link capacity work takes priority over
-new links, new PoPs, broadband launches, resilience and IX spending. Unlit links
+new links, new PoPs, resilience and IX spending. Broadband has an independent
+priority scan and is not blocked by the optics queue. Unlit links
 (once construction is complete) and links above **65%** utilisation hold
 expansion, even while waiting for funds, endpoint ports or reach upgrades. Completed dark/unlit fibres are lit first, ahead of congestion
 repairs and routine upgrades on already-lit links. Missing channel arrays and

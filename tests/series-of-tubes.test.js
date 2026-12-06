@@ -1418,7 +1418,7 @@ test('indirect broadband discovers multi-hop transit paths ignoring temporary si
     cut: 9999, eqDown: 9999, chFail: { until: 9999 } });
   enableBroadband(app, 'indirect');
   app.tick();
-  assert.deepEqual(app.broadbandLaunches, ['small']);
+  assert.deepEqual(app.broadbandLaunches, ['alpha','small','zulu']);
   app.tick(); app.tick();
   assert.deepEqual(new Set(app.broadbandLaunches), new Set(['small', 'zulu', 'alpha']));
 });
@@ -2585,4 +2585,106 @@ test('unfinished routes do not freeze independent resilience or IX maintenance',
   app.tick();assert.equal(app.ixPorts.length,1);
   assert.match(app.control('optics-status').textContent,/ready in 23 game days.*other automation continues/);
   assert.equal(app.opticalActions.length,0);
+});
+
+
+test('Atlanta with direct transit launches even while an unrelated dark fibre blocks expansion', () => {
+  const cities=[{id:'atl',name:'Atlanta',reg:'AM',P:100,cost:10000},
+    {id:'a',name:'A',reg:'EU',P:1,cost:10000},{id:'b',name:'B',reg:'EU',P:1,cost:10000}];
+  const app=setup({broadband:true,optics:true,routers:true,cash:1e7,cities,owned:['atl','a','b'],transit:[{city:'atl'}]});
+  app.context.S.links.push({id:'dark',kind:'df',a:'a',b:'b',own:true,sys:'roadm',km:100,ready:0,regen:0,ch:[]});
+  app.context.S.pops.a.maxPorts=0;
+  enableOptics(app);enableBroadband(app);app.tick();
+  assert.deepEqual(app.broadbandLaunches,['atl']);
+  assert.equal(app.context.S.links[0].ch.length,0);
+  assert.match(app.control('optics-status').textContent,/endpoint router ports/);
+  assert.match(app.control('broadband-status').textContent,/Atlanta.*direct transit/);
+});
+
+test('every eligible broadband site is processed each cycle even while optics changes hardware', () => {
+  const cities=Array.from({length:12},(_,i)=>({id:'c'+i,name:'City '+i,reg:'EU',P:1,cost:10000}));
+  const app=setup({broadband:true,optics:true,cash:1e8,cities,owned:cities.map(c=>c.id),transit:cities.map(c=>({city:c.id}))});
+  app.context.S.links.push({id:'df',kind:'df',a:'c0',b:'c1',own:true,sys:'roadm',km:30000,ready:0,regen:0,ch:[]});
+  enableOptics(app);enableBroadband(app);app.tick();
+  assert.equal(app.broadbandLaunches.length,12);
+  assert.equal(app.opticalActions.length,1);
+  app.tick();assert.equal(app.broadbandLaunches.length,12);
+});
+
+test('direct transit is processed before indirect cities regardless of their catalogue order', () => {
+  const cities=[...Array.from({length:20},(_,i)=>({id:'remote'+i,name:'Remote '+i,reg:'EU',P:1,cost:10000})),
+    {id:'atl',name:'Atlanta',reg:'AM',P:100,cost:10000}];
+  const app=setup({broadband:true,cash:1e8,cities,owned:cities.map(c=>c.id),transit:[{city:'atl'}]});
+  for(const city of cities.slice(0,-1))app.context.S.links.push({id:city.id,a:city.id,b:'atl',kind:'wave',tier:0});
+  enableBroadband(app,'indirect');app.tick();
+  assert.equal(app.broadbandLaunches[0],'atl');
+  assert.equal(app.broadbandLaunches.length,21);
+});
+
+test('full broadband scans recheck profit and funds after each launch', () => {
+  for(const loss of [false,true]) {
+    const app=setup({broadband:true,cash:loss?1e7:20000,owned:['small','alpha','zulu'],
+      transit:[{city:'small'},{city:'alpha'},{city:'zulu'}]});
+    if(loss) {
+      const launch=app.context.ACT.launchBB;
+      app.context.ACT.launchBB=args=>{launch(args);app.context.R.revMo=0;};
+    }
+    enableBroadband(app);app.tick();
+    assert.equal(app.broadbandLaunches.length,1);
+    if(loss) assert.equal(app.context.R.revMo,0);
+    else assert.ok(app.context.S.cash>=0);
+  }
+});
+
+
+test('Tier 1 enables broadband at every connected owned PoP without transit in Direct or Indirect mode', () => {
+  for(const mode of ['direct','indirect']) {
+    const app=setup({broadband:true,cash:1e7,owned:['small','alpha','zulu']});
+    app.context.isTier1=()=>true;
+    app.context.S.links.push({id:'link',a:'small',b:'alpha',kind:'wave',tier:0,cut:999});
+    enableBroadband(app,mode);app.tick();
+    assert.deepEqual(app.broadbandLaunches,['alpha','small']);
+    assert.equal(app.context.S.pops.zulu.bb,undefined);
+    assert.match(app.control('broadband-status').textContent,/Tier 1 connected peer/);
+  }
+});
+
+test('Tier 1 waits for links to be completed and lit, then enables broadband on the next scan', () => {
+  const app=setup({broadband:true,cash:1e7,owned:['small','alpha']});app.context.isTier1=()=>true;
+  const link={id:'link',a:'small',b:'alpha',kind:'df',ch:[],ready:101};app.context.S.links.push(link);
+  enableBroadband(app);app.tick();assert.equal(app.broadbandLaunches.length,0);
+  assert.match(app.control('broadband-status').textContent,/transit is not required at Tier 1/);
+  app.context.S.day=101;app.tick();assert.equal(app.broadbandLaunches.length,0);
+  link.ch=['lit'];app.tick();assert.equal(app.broadbandLaunches.length,2);
+});
+
+test('Tier 1 ignores self links, non-owned peers, unreachable optics and wholesale-reserved capacity', () => {
+  for(const link of [
+    {a:'small',b:'small',kind:'wave',tier:0},
+    {a:'small',b:'alpha',kind:'wave',tier:0},
+    {a:'small',b:'zulu',kind:'df',ch:['too-short']},
+    {a:'small',b:'zulu',kind:'df',ch:['lit'],reserved:400},
+  ]) {
+    const app=setup({broadband:true,cash:1e7,owned:['small','zulu']});app.context.isTier1=()=>true;
+    app.context.S.links.push({id:'link',...link});enableBroadband(app);app.tick();
+    assert.equal(app.broadbandLaunches.length,0);
+  }
+});
+
+test('native Tier 1 status is reevaluated each cycle and a past win alone does not bypass transit rules', () => {
+  const app=setup({broadband:true,cash:1e7,owned:['small','alpha']});
+  app.context.S.won=true;let tierOne=false;app.context.isTier1=()=>tierOne;
+  app.context.S.links.push({id:'link',a:'small',b:'alpha',kind:'vxc',vt:0});
+  enableBroadband(app);app.tick();assert.equal(app.broadbandLaunches.length,0);
+  tierOne=true;app.tick();assert.equal(app.broadbandLaunches.length,2);
+});
+
+test('Tier 1 retains full funding, profit and manual-work requirements while YOLO stays explicit', () => {
+  const app=setup({broadband:true,cash:1,owned:['small','alpha','zulu']});app.context.isTier1=()=>true;
+  app.context.S.links.push({id:'link',a:'small',b:'alpha',kind:'wave',tier:0});
+  enableBroadband(app);app.tick();assert.equal(app.broadbandLaunches.length,0);
+  app.context.S.cash=1e7;app.context.R.revMo=0;app.tick();assert.equal(app.broadbandLaunches.length,0);
+  app.context.R.revMo=20000;app.context.UI.pending={a:'manual'};app.tick();assert.equal(app.broadbandLaunches.length,0);
+  app.context.UI.pending=null;app.tick();assert.equal(app.broadbandLaunches.length,2);
+  app.control('broadband-access').change('yolo');app.tick();assert.equal(app.broadbandLaunches.length,3);
 });
