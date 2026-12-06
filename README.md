@@ -281,8 +281,9 @@ shows their remaining game days separately. Once a route completes, its first
 optic takes priority before further expansion. The Links and PoPs
 statuses explicitly show the capacity queue. Disabling the optics monitor
 bypasses this gate and restores the normal link batches. A failed optical action
-stops the monitor and pauses PoP, link, resilience and IX automation until you
-explicitly re-enable the desired features.
+leaves feature switches enabled, delays retries for that link by 30 seconds,
+and continues checking other links. Expansion still waits for capacity repairs.
+The last issue stays visible with the link, attempted action and failure details.
 
 It makes at most one hardware change per tick using normal game actions,
 preserving your selected site/tab. Positive profit is required; optic purchases
@@ -328,4 +329,6 @@ fibre pair on owned ROADM/C+L fibre up to the game's limit. Full hardware quotes
 including pair amplifiers and multi-pair C+L upgrades, must leave the cash reserve.
 Leased dark fibre cannot gain pairs. It does not upgrade endpoint routers or
 subsea reach hardware; blocked requirements appear in its status. Router upgrades can be enabled separately. The last successful
-optical change remains visible, and a failed action stops the monitor.
+optical change remains visible alongside the last issue. Line-system upgrades
+booked for a future maintenance day count as successful orders; Herder waits
+for that maintenance to complete before making further changes to the link.

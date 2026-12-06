@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.2.22
+// @version      0.2.23
 // @description  Manage PoPs, links and network hardware with optional automation and a cash reserve.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
@@ -850,21 +850,29 @@
     const previousCount = (link.ch || []).filter(value => value === optic).length;
     const previousRegen = link.regen || 0;
     const previousPairs = Math.max(1, link.pairs | 0);
+    const previousMaintenance = link.mnt;
     const nextSystem = kind === OpticalAction.System ? sysNext(link) : undefined;
-    performAutomaticAction(() => {
+    try { performAutomaticAction(() => {
       if (kind === OpticalAction.Remove) ACT.rmCh({ id: link.id, o: optic });
       else if (kind === OpticalAction.Regen) ACT.regen({ id: link.id, d: 1 });
       else if (kind === OpticalAction.System) ACT.upSys({ id: link.id });
       else if (kind === OpticalAction.Pair) ACT.addPair({ id: link.id });
       else ACT.addCh({ id: link.id, o: optic });
-    });
+    }); } catch (error) {
+      throw new Error(`${link.a.toUpperCase()} ↔ ${link.b.toUpperCase()} — ${description}: ${error?.message || 'game action failed'}`);
+    }
     const count = (link.ch || []).filter(value => value === optic).length;
     const correct = kind === OpticalAction.Remove ? count === previousCount - 1 :
       kind === OpticalAction.Regen ? (link.regen || 0) === previousRegen + 1 :
-      kind === OpticalAction.System ? link.sys === nextSystem :
+      kind === OpticalAction.System ? link.sys === nextSystem ||
+        (link.mnt !== previousMaintenance && link.mnt?.p === 0 && link.mnt.y === nextSystem && link.mnt.day > S.day) :
       kind === OpticalAction.Pair ? link.pairs === previousPairs + 1 : count === previousCount + 1;
     if (S !== opticsGame || !correct || (kind !== OpticalAction.Remove && S.cash < settings.reserve)) {
-      throw new Error('Optical change did not complete as quoted.');
+      const expected = kind === OpticalAction.System ? `line system ${nextSystem} installed or maintenance booked` :
+        kind === OpticalAction.Regen ? `${previousRegen + 1} regeneration sites` :
+        kind === OpticalAction.Pair ? `${previousPairs + 1} lit fibre pairs` :
+        `${previousCount + (kind === OpticalAction.Remove ? -1 : 1)} ${OPT[optic]?.n || optic} optics`;
+      throw new Error(`${link.a.toUpperCase()} ↔ ${link.b.toUpperCase()} — ${description}: expected ${expected}; observed system ${link.sys}, ${link.regen || 0} regeneration sites, ${Math.max(1, link.pairs | 0)} pairs, ${count} matching optics. ${S !== opticsGame ? 'Network changed.' : S.cash < settings.reserve ? 'Cash fell below reserve.' : 'Game action was not applied.'}`);
     }
     opticsActivity.textContent = `Last optics action: ${link.a.toUpperCase()} ↔ ${link.b.toUpperCase()} — ${description}.`;
     return true;
@@ -873,6 +881,7 @@
   function maintainOpticalLink(link) {
     const name = `${link.a.toUpperCase()} ↔ ${link.b.toUpperCase()}`;
     if (link.ready > S.day) return { changed: false, message: `${name}: waiting for construction.` };
+    if (link.mnt) return { changed: false, message: `${name}: line-system maintenance booked for game day ${link.mnt.day}; waiting for completion.` };
     if (link.cut > S.day || link.eqDown > S.day || link.deg > S.day || link.loss?.until > S.day ||
         link.chFail?.until > S.day || borderShut(link) || !popUp(link.a) || !popUp(link.b) ||
         (typeof siteDown === 'function' && [link.a, link.b].some(city => siteDown(city, 'a') || siteDown(city, 'b')))) {
@@ -967,6 +976,7 @@
   let opticsGame;
   let opticsCursor = 0;
   let opticsRoutingGame;
+  const opticalRetries = new WeakMap();
   function checkOpticalLinks() {
     if (!opticsEnable.checked) return CapacityScan.Disabled;
     if (typeof S === 'undefined' || S !== opticsGame) {
@@ -1031,7 +1041,23 @@
       // Dark routes still under construction do not prevent repairs elsewhere.
       const work = readyDark.length ? readyDark : [...urgent, ...routine];
       for (const link of work) {
-        const result = maintainOpticalLink(link);
+        let result;
+        const retry = opticalRetries.get(link);
+        if (retry && Date.now() < retry.at) {
+          pending.add(link);
+          result = { changed: false, message: retry.message };
+        } else {
+          try {
+            result = maintainOpticalLink(link);
+            opticalRetries.delete(link);
+          } catch (error) {
+            const message = `${link.a.toUpperCase()} ↔ ${link.b.toUpperCase()}: ${error?.message || 'optical action or quote failed'}. Retrying this link in 30 seconds; other links continue.`;
+            opticalRetries.set(link, { at: Date.now() + 30000, message });
+            opticsIssue.textContent = `Last optics issue: ${message}`;
+            pending.add(link);
+            result = { changed: false, message };
+          }
+        }
         last = result.message;
         if (pending.has(link) && !blocker) blocker = result.message;
         if (result.changed) {
@@ -1046,11 +1072,8 @@
         `${completed.length ? `Checked ${completed.length} completed dark-fibre links. ${last}` : 'No completed links need capacity repairs.'} ${constructionNote}`;
       return pending.size ? CapacityScan.Pending : CapacityScan.Ready;
     } catch (error) {
-      opticsEnable.checked = false;
-      autoBuy.checked = autoLinks.checked = resilienceEnable.checked = exchangeEnable.checked = false;
-      automationError = 'Site automation paused after an optical change or quote failed. Review the game before re-enabling.';
-      automationStatus.textContent = automationError;
-      opticsStatus.textContent = `Optics monitor stopped: ${error?.message || 'optical change or quote failed'}. Site automation is paused; review the game before enabling again.`;
+      opticsStatus.textContent = `Optics scan failed: ${error?.message || 'optical change or quote failed'}. Automation remains enabled; retrying next cycle. Expansion waits for capacity checks to pass.`;
+      opticsIssue.textContent = `Last optics issue: ${opticsStatus.textContent}`;
       return CapacityScan.Failed;
     }
   }
@@ -1536,6 +1559,8 @@
   opticsStatus.setAttribute('aria-live', 'polite');
   const opticsActivity = add(content, 'p', 'No optical changes this session.');
   opticsActivity.id = rootId + '-optics-activity';
+  const opticsIssue = add(content, 'p', '');
+  opticsIssue.id = rootId + '-optics-issue';
   bindAutomationToggle(opticsEnable, () => {
     opticsGame = typeof S === 'undefined' ? undefined : S;
     opticsCursor = 0;
@@ -1595,7 +1620,7 @@
     ['🛡️ Resilience', [resilienceStatus], resilienceEnable],
     ['🖧 Routers', [routerStatus], routerEnable, [routerRow]],
     ['🌐 Broadband', [broadbandStatus], broadbandEnable, [broadbandRow]],
-    ['💡 Optics', [opticsStatus, opticsActivity], opticsEnable],
+    ['💡 Optics', [opticsStatus, opticsActivity, opticsIssue], opticsEnable],
     ['🤝 Internet IX', [exchangeStatus, exchangePeeringStatus], exchangeEnable],
   ]) {
     const section = add(statusBoard, 'div');

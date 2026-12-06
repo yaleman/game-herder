@@ -1860,8 +1860,9 @@ test('optics monitor respects profit, manual work, game changes and failed nativ
   const failure = opticalSetup();
   failure.context.ACT.addCh = () => {};
   enableOptics(failure); failure.tick();
-  assert.equal(failure.control('optics-enable').checked, false);
-  assert.match(failure.control('optics-status').textContent, /stopped/);
+  assert.equal(failure.control('optics-enable').checked, true);
+  assert.match(failure.control('optics-status').textContent, /Retrying this link/);
+  assert.match(failure.control('optics-issue').textContent, /SMALL ↔ ALPHA.*expected 1.*observed/);
 });
 
 
@@ -1947,6 +1948,40 @@ function opticalExpansion(app) {
     app.opticalActions.push({pairs:link.pairs});
   };
 }
+
+test('booked line-system maintenance is successful and is not purchased again while pending', () => {
+  const app=opticalSetup({link:{sys:'lite'}});opticalExpansion(app);
+  let bookings=0;
+  app.context.ACT.upSys=()=>{
+    bookings++;
+    app.context.S.cash-=app.context.sysUpCost(app.fibre);
+    app.fibre.mnt={p:0,y:app.context.sysNext(app.fibre),day:app.context.S.day+7};
+  };
+  enableOptics(app);app.tick();
+  assert.equal(app.control('optics-enable').checked,true);
+  assert.equal(app.control('optics-issue').textContent,'');
+  app.tick();app.tick();
+  assert.equal(bookings,1);
+  assert.match(app.control('optics-status').textContent,/maintenance booked/);
+  app.fibre.sys=app.fibre.mnt.y;delete app.fibre.mnt;
+  app.tick();assert.deepEqual(app.fibre.ch,['ultra']);
+});
+
+test('failed links back off, other dark fibres continue, and the failure remains visible after recovery', () => {
+  const app=opticalSetup();let now=0,attempts=0;
+  app.context.Date=class extends Date {static now(){return now;}};
+  const second={...app.fibre,id:'second',ch:[]};app.context.S.links.push(second);
+  const add=app.context.ACT.addCh;
+  app.context.ACT.addCh=args=>{if(args.id===app.fibre.id){attempts++;if(attempts===1)return;}add(args);};
+  enableOptics(app);app.tick();
+  assert.deepEqual(second.ch,['ultra']);
+  assert.deepEqual(app.fibre.ch,[]);
+  app.tick();assert.equal(attempts,1);
+  now=30001;app.tick();assert.equal(attempts,2);
+  assert.deepEqual(app.fibre.ch,['ultra']);
+  assert.match(app.control('optics-issue').textContent,/SMALL ↔ ALPHA.*expected.*observed/);
+  assert.equal(app.control('optics-enable').checked,true);
+});
 
 test('minimum link priority defaults on, persists off, and repairs isolated owned PoPs first', () => {
   const app = fibreSetup({ owned:['origin','n1','n2'],saved:{connectionTarget:3} });
@@ -2386,14 +2421,15 @@ test('healthy lower-speed optics waiting for router compatibility do not block e
   assert.equal(app.purchases.length,1);
 });
 
-test('failed optical repair pauses both optics and expansion until the user re-enables automation', () => {
+test('failed optical repair keeps switches enabled while expansion waits for repairs', () => {
   const app=capacityPrioritySetup();
   app.context.ACT.addCh=()=>{};
   app.enable();app.tick();
-  assert.equal(app.control('optics-enable').checked,false);
-  assert.equal(app.control('auto-buy').checked,false);
+  assert.equal(app.control('optics-enable').checked,true);
+  assert.equal(app.control('auto-buy').checked,true);
   assert.equal(app.purchases.length,0);assert.equal(app.fibreOrders.length,0);
-  assert.match(app.control('automation').textContent,/optical change or quote failed/);
+  assert.match(app.control('automation').textContent,/capacity repairs/);
+  assert.match(app.control('optics-issue').textContent,/expected.*observed/);
 });
 
 test('with optics enabled link batches stop after one order to let that route be lit first', () => {
