@@ -1801,11 +1801,11 @@ test('router and line-system limits constrain fastest optics and full channel sl
   router.context.S.pops.small.routerClass = 2;
   enableOptics(router); router.tick();
   assert.deepEqual(router.fibre.ch, []);
-  assert.match(router.control('optics-status').textContent,/waiting for 3.2T/);
+  assert.match(router.control('optics-status').textContent,/target 3.2T.*currently unlocked/);
   const lite = opticalSetup({ link: { sys: 'lite' } });
   enableOptics(lite); lite.tick();
   assert.deepEqual(lite.fibre.ch, []);
-  assert.match(lite.control('optics-status').textContent,/waiting for 3.2T/);
+  assert.match(lite.control('optics-status').textContent,/target 3.2T.*currently unlocked/);
   const full = opticalSetup({ link: { ch: ['slow','slow'], maxChannels: 2 }, load: 500 });
   enableOptics(full); full.tick();
   assert.equal(full.opticalActions.length, 0);
@@ -2245,20 +2245,17 @@ test('smaller purchases wait for maximum regeneration on links that cannot reach
   assert.match(app.control('optics-activity').textContent,/regeneration at maximum/);
 });
 
-test('router class and locked tech do not justify buying smaller optics, but compatible spares can be used', () => {
-  for (const lowTech of [false,true]) {
-    const app = opticalSetup();
-    if(lowTech) app.context.opticLevel=4;
-    else app.context.S.pops.small.routerClass=2;
-    enableOptics(app);app.tick();
-    assert.equal(app.fibre.ch.length,0);assert.equal(app.opticalActions.length,0);
-    app.context.S.spares.fast=1;app.tick();
-    assert.deepEqual(app.fibre.ch,['fast']);
-    assert.equal(app.context.S.spares.fast,0);
-    assert.match(app.control('optics-activity').textContent,/from spares/);
-    app.context.R.load.df=1500;app.tick();
-    assert.equal(app.fibre.ch.length,1); // No extra purchase after the spare is gone.
-  }
+test('router class does not justify buying below the unlocked target, but compatible spares can be used', () => {
+  const app = opticalSetup();
+  app.context.S.pops.small.routerClass=2;
+  enableOptics(app);app.tick();
+  assert.equal(app.fibre.ch.length,0);assert.equal(app.opticalActions.length,0);
+  app.context.S.spares.fast=1;app.tick();
+  assert.deepEqual(app.fibre.ch,['fast']);
+  assert.equal(app.context.S.spares.fast,0);
+  assert.match(app.control('optics-activity').textContent,/from spares/);
+  app.context.R.load.df=1500;app.tick();
+  assert.equal(app.fibre.ch.length,1);
 });
 
 test('small spare reuse before maximum regeneration does not prevent later reach upgrades', () => {
@@ -2275,4 +2272,133 @@ test('unaffordable 3.2T does not cause a cheaper new optic purchase', () => {
   enableOptics(app);app.tick();
   assert.equal(app.fibre.ch.length,0);
   assert.match(app.control('optics-status').textContent,/next: add.*3.2T/);
+});
+
+function capacityPrioritySetup({link={},cash=1e7,load=0,...options}={}) {
+  const app = fibreSetup({optics:true,cash,owned:['origin','n1'],saved:{connectionTarget:1},...options});
+  const fibre = {id:'repair',a:'origin',b:'n1',kind:'df',own:true,sub:false,sys:'cl',km:100,
+    ready:0,regen:0,ch:[],...link};
+  app.context.S.links.push(fibre);
+  app.context.R.load.repair=load;
+  enableOptics(app);
+  return {...app,fibre};
+}
+
+test('existing link lighting happens before any new links or PoPs, then expansion resumes', () => {
+  const app=capacityPrioritySetup();
+  app.enable();
+  assert.deepEqual(app.fibre.ch,['ultra']);
+  assert.equal(app.purchases.length,0);assert.equal(app.fibreOrders.length,0);
+  assert.match(app.control('automation').textContent,/capacity repairs/);
+  app.tick();
+  assert.equal(app.purchases.length,1);
+  assert.ok(app.fibreOrders.length>0);
+});
+
+test('congested links hold expansion while waiting for funds or endpoint ports', () => {
+  for(const ports of [false,true]) {
+    const app=capacityPrioritySetup({link:{ch:['ultra']},cash:ports?1e7:100000,load:2500});
+    if(ports) app.context.S.pops.origin.maxPorts=1;
+    app.enable();app.tick();
+    assert.equal(app.purchases.length,0);assert.equal(app.fibreOrders.length,0);
+    assert.equal(app.fibre.ch.length,1);
+    assert.match(app.control('optics-status').textContent,ports?/endpoint router ports/:/waiting for funds/);
+    if(ports) app.context.S.pops.origin.maxPorts=64;else app.context.S.cash=1e7;
+    app.tick();assert.equal(app.fibre.ch.length,2);
+    assert.equal(app.purchases.length,0);
+    app.tick();assert.equal(app.purchases.length,1);
+  }
+});
+
+test('unlit links under construction hold expansion until completed and lit', () => {
+  const app=capacityPrioritySetup({link:{ready:105}});
+  app.enable();app.tick();
+  assert.equal(app.purchases.length,0);assert.equal(app.fibreOrders.length,0);
+  assert.match(app.control('optics-status').textContent,/waiting for construction/);
+  app.context.S.day=105;app.tick();assert.deepEqual(app.fibre.ch,['ultra']);
+  assert.equal(app.purchases.length,0);
+  app.tick();assert.equal(app.purchases.length,1);
+});
+
+test('congested repair takes priority over safe surplus-optic removal on a healthy link', () => {
+  const app=opticalSetup({link:{ch:['ultra','ultra']},load:0});
+  app.context.S.links.push({id:'urgent',a:'small',b:'alpha',kind:'df',own:true,sys:'roadm',km:100,regen:0,ready:0,ch:['ultra']});
+  app.context.R.load.urgent=2500;
+  enableOptics(app);app.tick();
+  assert.deepEqual(app.opticalActions,[{add:'ultra',id:'urgent'}]);
+  assert.equal(app.fibre.ch.length,2);
+});
+
+test('manual optics disable bypasses the expansion gate and waves do not block it', () => {
+  for(const waves of [false,true]) {
+    const app=capacityPrioritySetup();
+    if(waves) app.fibre.kind='wave';
+    else {app.control('optics-enable').checked=false;app.control('optics-enable').listeners.change();}
+    app.enable();assert.ok(app.purchases.length>0 || app.fibreOrders.length>0);
+  }
+});
+
+test('healthy lower-speed optics waiting for router compatibility do not block expansion', () => {
+  const app=capacityPrioritySetup({link:{ch:['fast']}});
+  app.context.S.pops.origin.routerClass=2;
+  app.enable();
+  assert.equal(app.purchases.length,1);
+});
+
+test('failed optical repair pauses both optics and expansion until the user re-enables automation', () => {
+  const app=capacityPrioritySetup();
+  app.context.ACT.addCh=()=>{};
+  app.enable();app.tick();
+  assert.equal(app.control('optics-enable').checked,false);
+  assert.equal(app.control('auto-buy').checked,false);
+  assert.equal(app.purchases.length,0);assert.equal(app.fibreOrders.length,0);
+  assert.match(app.control('automation').textContent,/optical change or quote failed/);
+});
+
+test('with optics enabled link batches stop after one order to let that route be lit first', () => {
+  const app=fibreSetup({optics:true,owned:['origin','n1','n2'],saved:{connectionTarget:3}});
+  enableOptics(app);app.enable();
+  assert.equal(app.fibreOrders.length,1);assert.equal(app.purchases.length,0);
+  Object.assign(app.context.S.links[0],{km:100,ready:0,ch:[]});
+  app.tick();
+  assert.equal(app.fibreOrders.length,1);
+  assert.equal(app.context.S.links[0].ch.length,1);
+  app.tick();assert.equal(app.fibreOrders.length,2);
+});
+
+test('IX spending after a new PoP waits for its first new link to be lit', () => {
+  const app=fibreSetup({optics:true,ix:true,cash:1e7});
+  enableOptics(app);app.enable();
+  assert.equal(app.purchases.length,1);assert.equal(app.fibreOrders.length,1);
+  assert.equal(app.exchanges.length,0);
+  assert.match(app.control('ix-status').textContent,/newly ordered link/);
+});
+
+
+test('customer-level unlocks set the preferred optic instead of waiting for locked 3.2T', () => {
+  for(const [level,model] of [[2,'slow'],[3,'mid'],[4,'fast'],[8,'ultra']]) {
+    const app=opticalSetup();app.context.opticLevel=level;
+    enableOptics(app);app.tick();assert.deepEqual(app.fibre.ch,[model]);
+  }
+});
+
+test('customer-level increases retarget existing links to newly available faster optics', () => {
+  const app=opticalSetup();app.context.opticLevel=4;
+  enableOptics(app);app.tick();assert.deepEqual(app.fibre.ch,['fast']);
+  app.context.opticLevel=8;app.tick();assert.deepEqual(app.fibre.ch,['fast','ultra']);
+  app.tick();assert.deepEqual(app.fibre.ch,['ultra']);
+});
+
+test('all locked optics cause no spending, including locked modules held in spares', () => {
+  const app=opticalSetup();app.context.opticLevel=1;
+  app.context.S.spares.slow=1;app.context.S.spares.ultra=1;
+  enableOptics(app);app.tick();
+  assert.equal(app.opticalActions.length,0);
+  assert.match(app.control('optics-status').textContent,/no optics currently available.*customer/);
+});
+
+test('lower-tier targets still require sufficient regeneration before buying below that unlocked target', () => {
+  const app=opticalSetup({link:{km:12000,regen:7}});app.context.opticLevel=3;
+  enableOptics(app);app.tick();assert.equal(app.fibre.regen,8);assert.equal(app.fibre.ch.length,0);
+  app.tick();assert.deepEqual(app.fibre.ch,['slow']);
 });

@@ -230,6 +230,21 @@ qualifying member sessions. A failed setup stops PoP automation and reports it.
 **Automatically optimise dark-fibre optics** independently monitors owned and
 leased dark fibre. It excludes leased waves and fabric circuits. The checkbox
 starts off after reload and disables itself when a different network is loaded.
+While this monitor is enabled, existing-link capacity work takes priority over
+new links, new PoPs, broadband launches, resilience and IX spending. Unlit links
+(including those under construction) and links above **65%** utilisation hold
+expansion, even while waiting for funds, endpoint ports, reach upgrades or
+construction. Urgent links are checked before routine optic consolidation.
+Router maintenance still runs first so it can free endpoint ports. After an
+optical action, expansion waits until the next cycle's capacity check. Healthy
+lower-speed links waiting for optional hardware upgrades do not block forever.
+
+New link building is limited to **one route at a time** with this monitor enabled;
+that route must be ready and lit before more expansion. The Links and PoPs
+statuses explicitly show the capacity queue. Disabling the optics monitor
+bypasses this gate and restores the normal link batches. A failed optical action
+stops the monitor and pauses PoP automation until you explicitly re-enable it.
+
 It makes at most one hardware change per tick using normal game actions,
 preserving your selected site/tab. Positive profit is required; optic purchases
 and regeneration preserve the cash reserve. Removed optics go into spares.
@@ -237,15 +252,19 @@ and regeneration preserve the cash reserve. Removed optics go into spares.
 - Prioritise safe removal of slower optics, aiming for fewer active channels.
   A replacement is installed before removing old channels if existing capacity
   cannot safely carry the load without them.
-- Prefer **3.2T modules at full 3.2T rate**, preparing an unlocked line system and
-  enough terrestrial regeneration to support them. Router-class or tech blockers
-  pause new optic purchases rather than buying a smaller substitute. Likewise,
-  unaffordable 3.2T modules do not trigger cheaper smaller-module purchases.
+- Target the **fastest currently unlocked optic**, using the game's native
+  availability check, including customer level, charter exemptions and approved
+  demos. This is **3.2T at full rate when unlocked**; before then it can be 1.6T,
+  800G or 400G. Recheck availability each scan so new unlocks automatically become
+  the target. Prepare an unlocked line system and enough terrestrial regeneration
+  for the target's full rate. Router-class or price blockers do not justify buying
+  below that unlocked target. The status identifies the available target and the
+  game's installation blocker; completely locked optics cause no spending.
 - Compatible smaller modules **from spares** may be reused before regeneration
-  is finished, including while waiting for 3.2T-compatible routers or tech.
+  is finished, including while waiting for routers compatible with the unlocked target.
   Reusing spares does not prevent subsequent reach upgrades. The native quote
   can still charge for regeneration hardware even when the module is a spare.
-- Buy a new smaller module only when full-rate 3.2T is physically unreachable
+- Buy a module below the unlocked target only when the target's full rate is physically unreachable
   even with maximum supported regeneration, and terrestrial regeneration is
   already at that maximum. Then choose the best achievable rate, breaking ties
   by fewer line-system upgrades and lower price. Subsea links have no supported

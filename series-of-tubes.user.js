@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.2.16
+// @version      0.2.17
 // @description  Check cash and PoPs, and optionally buy PoPs while keeping a cash reserve.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
@@ -361,7 +361,7 @@
   }
 
   function connectNearby(city, { limit = settings.connectionTarget, onBuilt = () => {}, onReport = () => {}, deferExchanges = false, existingLandOnly = false } = {}) {
-    const needed = Math.min(limit, settings.connectionTarget - landNeighbours(city).size);
+    const needed = Math.min(limit, settings.connectionTarget - landNeighbours(city).size, opticsEnable.checked ? 1 : Infinity);
     if (needed <= 0) return `Already linked to at least ${settings.connectionTarget} distinct cities over land fibre.`;
     if (!landBuildingAvailable()) return 'Land fibre building unavailable in this game version.';
     if (glassLvl() < 2) return 'Land fibre building is not unlocked yet.';
@@ -443,7 +443,7 @@
       shortlist.sort((a, b) => b.benefit - a.benefit || a.km - b.km || a.city.name.localeCompare(b.city.name));
     }
     onReport(report);
-    if (!deferExchanges) for (const destination of newEndpoints) foundExchange(destination);
+    if (!deferExchanges && !opticsEnable.checked) for (const destination of newEndpoints) foundExchange(destination);
     return built.length ? `Ordered land fibre to ${built.join(', ')} using ${specification.n}.` :
       `No link ordered among the ${shortlistSize} prioritised candidate cities: ${report.describe()}`;
   }
@@ -464,7 +464,7 @@
         glassLvl() < 2 || S.mode === 'puzzle' || (typeof pzOn === 'function' && pzOn())) return true;
     try {
       let orders = 0;
-      while (orders < 5) {
+      while (orders < (opticsEnable.checked ? 1 : 5)) {
         const city = minimumLinkCandidates()[0];
         if (!city) return orders === 0;
         linkStatus.textContent = `Link existing PoPs before expansion: ${city.name}: ` +
@@ -507,7 +507,7 @@
         linkSweep = { game: S, cities: cities.map(city => city.id), index: 0, report: new LinkScanResults(), orders: 0 };
       }
       let orders = 0, attempted = 0;
-      while (linkSweep.index < linkSweep.cities.length && orders < 5 && attempted < 20) {
+      while (linkSweep.index < linkSweep.cities.length && orders < (opticsEnable.checked ? 1 : 5) && attempted < 20) {
         if (gameDialogOpen()) { linkSweep.report.manual++; break; }
         if (!isProfitable()) { linkSweep.report.profit++; break; }
         const city = linkSweep.cities[linkSweep.index++];
@@ -518,6 +518,7 @@
         linkStatus.textContent = `${city.toUpperCase()}: ${message}`;
       }
       linkStatus.textContent = `Land-link scan: checked ${linkSweep.index}/${linkSweep.cities.length} owned PoPs; target ${settings.connectionTarget} neighbours per site; ${linkSweep.orders} links ordered this pass. ${linkSweep.report.describe()}`;
+      if (opticsEnable.checked && orders > 0) return false;
       if (linkSweep.index < linkSweep.cities.length) return false;
       linkStatus.textContent += ' Pass complete; checking again next cycle.';
       linkSweep = undefined;
@@ -802,10 +803,19 @@
     return Number.isFinite(count) && count > 0;
   }
 
+  function availablePreferredOptics() {
+    // Native techOk includes customer/technology level, charter exemptions and
+    // approved demos. Re-evaluate on every scan rather than caching an unlock.
+    const available = Object.entries(OPT).filter(([optic, specification]) =>
+      Number.isFinite(specification.g) && specification.g > 0 && techOk('opt', optic, specification.lvl));
+    const maximum = Math.max(0, ...available.map(([, specification]) => specification.g));
+    return available.filter(([, specification]) => specification.g === maximum);
+  }
+
   function fullRateOpticsReachable(link) {
     const proposed = { ...link, regen: link.sub ? (link.regen || 0) : REGEN_MAX };
-    const flagship = Object.entries(OPT).filter(([, specification]) => specification.g >= 3200);
-    // An unknown catalogue must not silently permit smaller purchases.
+    const flagship = availablePreferredOptics();
+    // No available target must not silently permit an otherwise locked purchase.
     if (!flagship.length) return true;
     return flagship.some(([optic, specification]) => optMode(optic, proposed)?.g >= specification.g);
   }
@@ -815,8 +825,10 @@
   }
 
   function preferredOpticalPlan(link) {
-    const full = bestOpticalPlan(link, true, (_optic, specification, mode) =>
-      specification.g >= 3200 && mode.g >= specification.g);
+    const preferred = new Set(availablePreferredOptics().map(([optic]) => optic));
+    if (!preferred.size) return undefined;
+    const full = bestOpticalPlan(link, true, (optic, specification, mode) =>
+      preferred.has(optic) && mode.g >= specification.g);
     if (full) return full;
     // Reuse compatible smaller spares without having to finish reach upgrades.
     const spare = bestOpticalPlan(link, false, (optic, _specification, _mode, proposed) =>
@@ -827,7 +839,7 @@
       (Number.isFinite(load) && load >= 0 && (capacity <= 0 || load / capacity > 0.65)));
     if (useful) return spare;
     if (fullRateOpticsReachable(link)) return undefined;
-    // Reach, rather than router class, price or locked tech, must rule out 3.2T.
+    // Reach, rather than router class or price, must rule out the unlocked target.
     // Exhaust supported terrestrial regeneration before buying a smaller module.
     const maximum = link.sub ? (link.regen || 0) : REGEN_MAX;
     return bestOpticalPlan({ ...link, regen: maximum }, true);
@@ -842,8 +854,11 @@
   }
 
   function executeOpticalAction(kind, link, optic, cost, description) {
-    if (kind === OpticalAction.Add && OPT[optic]?.g < 3200 &&
-        !spareOpticAvailable(optic) && !smallerOpticPurchaseAllowed(link)) return false;
+    if (kind === OpticalAction.Add) {
+      const target = availablePreferredOptics()[0]?.[1].g;
+      if (!target || !techOk('opt', optic, OPT[optic]?.lvl)) return false;
+      if (OPT[optic].g < target && !spareOpticAvailable(optic) && !smallerOpticPurchaseAllowed(link)) return false;
+    }
     if (kind !== OpticalAction.Remove && !canSpendAutomatically(cost)) return false;
     const previousCount = (link.ch || []).filter(value => value === optic).length;
     const previousRegen = link.regen || 0;
@@ -882,7 +897,9 @@
     const load = measured ? R.load[link.id] : 0;
     const utilisation = capacity > 0 ? load / capacity : Infinity;
     const best = preferredOpticalPlan(link);
-    const blocked = `${name}: waiting for 3.2T optics, compatible endpoint routers or an unlocked line system; smaller optics are spare-only until regeneration is maxed and reach rules out full-rate 3.2T.`;
+    const preferred = availablePreferredOptics()[0];
+    const blocked = preferred ? `${name}: target ${preferred[1].n}, the fastest currently unlocked optic; ${chWhy(link, preferred[0]) || 'waiting for compatible endpoint routers or an unlocked line system'}. Smaller optics are spare-only until regeneration reaches ${link.sub ? (link.regen || 0) : REGEN_MAX} and reach rules out the target's full rate.` :
+      `${name}: no optics currently available at this customer/technology level.`;
 
     // First return safe-to-remove slow optics to spares. Keep at least one channel,
     // protect wholesale commitments, and never trim into the >65% growth band.
@@ -928,7 +945,7 @@
       return { changed: false, message: `${name}: channel slots full; no unlocked line-system or owned fibre-pair expansion available.` };
     }
 
-    // Prepare full-rate 3.2T, or exhaust regeneration before a smaller purchase.
+    // Prepare the full-rate unlocked target, or exhaust regeneration before a smaller purchase.
     // Native regen pricing includes the extra hardware for every installed channel.
     if (best.regen > (link.regen || 0)) {
       const cost = REGEN_COST + Math.round(channels.reduce((sum, optic) => sum + optCost(optic), 0) * REGEN_CH);
@@ -951,25 +968,27 @@
       if (!canSpendAutomatically(cost)) return { changed: false, message: `${name}: next: add ${OPT[best.optic].n} — ${spendingExplanation(cost)}.` };
       const fromSpare = spareOpticAvailable(best.optic);
       return { changed: executeOpticalAction(OpticalAction.Add, link, best.optic, cost,
-        `added ${OPT[best.optic].n} at ${speed}G${OPT[best.optic].g < 3200 ? (fromSpare ? ' from spares' : '; regeneration at maximum, full-rate 3.2T out of reach') : ''}; slow optics will be removed when safe`), message: `${name}: added fastest compatible optic.` };
+        `added ${OPT[best.optic].n} at ${speed}G${fromSpare ? ' from spares' : OPT[best.optic].g < (availablePreferredOptics()[0]?.[1].g || 0) ? '; regeneration at maximum, full-rate target out of reach' : ''}; slow optics will be removed when safe`), message: `${name}: added fastest compatible optic.` };
     }
     return { changed: false, message: measured ? `${name}: ${(utilisation * 100).toFixed(1)}% used; fastest optics installed; no safe reduction needed.` :
       `${name}: waiting for a traffic measurement before resizing optics.` };
   }
 
+  const CapacityScan = Object.freeze({ Ready: Symbol('Ready'), Pending: Symbol('Pending'), Disabled: Symbol('Disabled'), Failed: Symbol('Failed') });
   let opticsGame;
   let opticsCursor = 0;
   function checkOpticalLinks() {
-    if (!opticsEnable.checked) return;
+    if (!opticsEnable.checked) return CapacityScan.Disabled;
     if (typeof S === 'undefined' || S !== opticsGame) {
       opticsEnable.checked = false;
       opticsStatus.textContent = 'Optics monitor disabled: network changed.';
-      return;
+      return CapacityScan.Disabled;
     }
-    if (currentGame().error || S.mode === 'puzzle' || (typeof pzOn === 'function' && pzOn()) || gameDialogOpen()) return;
-    if (!isProfitable()) { opticsStatus.textContent = 'Optics monitor waiting for positive monthly profit.'; return; }
+    if (currentGame().error || S.mode === 'puzzle' || (typeof pzOn === 'function' && pzOn())) return CapacityScan.Disabled;
+    if (gameDialogOpen()) { opticsStatus.textContent = 'Optics monitor waiting for manual work to close.'; return CapacityScan.Pending; }
+    if (!isProfitable()) { opticsStatus.textContent = 'Optics monitor waiting for positive monthly profit.'; return CapacityScan.Pending; }
     if (typeof RW !== 'undefined' && RW.job && !RW.job.off) {
-      opticsStatus.textContent = 'Optics monitor waiting for the current routing calculation.'; return;
+      opticsStatus.textContent = 'Optics monitor waiting for the current routing calculation.'; return CapacityScan.Pending;
     }
     if (typeof OPT === 'undefined' || typeof REGEN_MAX === 'undefined' || typeof REGEN_COST === 'undefined' ||
         typeof REGEN_CH === 'undefined' || typeof ACT === 'undefined' ||
@@ -980,22 +999,44 @@
         typeof portsMax !== 'function' || typeof techOk !== 'function' || typeof borderShut !== 'function' ||
         typeof popUp !== 'function' || typeof opsQuiet !== 'function' || typeof after !== 'function') {
       opticsStatus.textContent = 'Optics monitor unavailable in this game version.';
-      return;
+      return CapacityScan.Pending;
     }
     try {
       const links = (S.links || []).filter(link => link.kind === 'df');
-      if (!links.length) { opticsStatus.textContent = 'No dark-fibre links to monitor; waves and fabric circuits are excluded.'; return; }
-      let last;
-      for (let checked = 0; checked < links.length; checked++) {
-        opticsCursor %= links.length;
-        const result = maintainOpticalLink(links[opticsCursor++]);
+      if (!links.length) { opticsStatus.textContent = 'No dark-fibre links to monitor; waves and fabric circuits are excluded.'; return CapacityScan.Ready; }
+      const needsCapacity = link => {
+        const capacity = opticalCapacity(link);
+        const load = typeof R === 'undefined' ? undefined : R?.load?.[link.id];
+        return !(link.ch || []).length || !Number.isFinite(capacity) || capacity <= 0 ||
+          (Number.isFinite(load) && load >= 0 && load / capacity > 0.65);
+      };
+      opticsCursor %= links.length;
+      const rotated = links.slice(opticsCursor).concat(links.slice(0, opticsCursor));
+      const urgent = rotated.filter(needsCapacity), routine = rotated.filter(link => !needsCapacity(link));
+      let last, blocker;
+      // Repair unlit/congested links before routine optic consolidation elsewhere.
+      for (const link of [...urgent, ...routine]) {
+        const result = maintainOpticalLink(link);
         last = result.message;
-        if (result.changed) { opticsStatus.textContent = result.message; return; }
+        if (urgent.includes(link) && !blocker) blocker = result.message;
+        if (result.changed) {
+          opticsCursor = (links.indexOf(link) + 1) % links.length;
+          opticsStatus.textContent = result.message;
+          // Recheck traffic on the next tick before spending on expansion.
+          return CapacityScan.Pending;
+        }
       }
-      opticsStatus.textContent = `Checked ${links.length} dark-fibre links. ${last}`;
+      opticsCursor = (opticsCursor + 1) % links.length;
+      opticsStatus.textContent = urgent.length ? `${urgent.length} dark-fibre links need capacity work. ${blocker}` :
+        `Checked ${links.length} dark-fibre links. ${last}`;
+      return urgent.length ? CapacityScan.Pending : CapacityScan.Ready;
     } catch (_) {
       opticsEnable.checked = false;
-      opticsStatus.textContent = 'Optics monitor stopped: optical change or quote failed. Review the game before enabling again.';
+      autoBuy.checked = false;
+      automationError = 'PoP automation paused after an optical change or quote failed. Review the game before re-enabling.';
+      automationStatus.textContent = automationError;
+      opticsStatus.textContent = 'Optics monitor stopped: optical change or quote failed. PoP automation is paused; review the game before enabling again.';
+      return CapacityScan.Failed;
     }
   }
 
@@ -1009,11 +1050,22 @@
         automatedGame = undefined;
         linkSweep = undefined;
       }
+      // Router work can unblock optical repairs; new demand and expansion wait.
+      checkRouterUpgrades();
+      const capacity = checkOpticalLinks();
+      if (capacity === CapacityScan.Pending || capacity === CapacityScan.Failed) {
+        const queued = '⏳ Queued behind existing-link capacity repairs. See Optics for the current action or blocker.';
+        if (autoBuy.checked) {
+          linkStatus.textContent = queued;
+          automationStatus.textContent = queued;
+          resilienceStatus.textContent = queued;
+          exchangeStatus.textContent = queued;
+        }
+        return;
+      }
+      checkBroadband();
       // Finish a complete existing-PoP link pass before expansion or IX spending.
       const linksComplete = checkMinimumConnectivity() && checkLinkMaintenance();
-      checkRouterUpgrades();
-      checkBroadband();
-      checkOpticalLinks();
       if (!linksComplete) {
         automationStatus.textContent = autoBuy.checked ? '⏳ PoP expansion queued behind the existing-PoP link pass. See Links for the next route and blocker.' : automationError || 'PoP automation off.';
         exchangeStatus.textContent = '⏳ IX work queued behind the existing-PoP link pass.';
@@ -1025,7 +1077,12 @@
         exchangeStatus.textContent = '⏳ IX work queued behind resilience maintenance.';
         return;
       }
+      const existingLinks = typeof S === 'undefined' ? 0 : (S?.links?.length || 0);
       checkAutomation();
+      if (opticsEnable.checked && typeof S !== 'undefined' && S?.links?.length > existingLinks) {
+        exchangeStatus.textContent = '⏳ IX work queued until the newly ordered link is ready and lit.';
+        return;
+      }
       checkExchangeMaintenance();
     } finally { updateDashboardLabels(); }
   }
@@ -1198,8 +1255,10 @@
         throw new Error('Purchase did not complete as quoted.');
       }
       const resilienceMessage = addResilience(next.city.id);
+      const existingLinks = (S.links || []).length;
       const linkMessage = connectNearby(next.city.id);
-      const exchangeMessage = foundExchange(next.city.id);
+      const exchangeMessage = opticsEnable.checked && S.links.length > existingLinks ?
+        'IX queued until the new link is ready and lit.' : foundExchange(next.city.id);
       automationStatus.textContent = `Bought ${description}. ${resilienceMessage} ${exchangeMessage} ${linkMessage} Cash: ${money.format(S.cash)}.`;
       redraw();
     } catch (_) {
