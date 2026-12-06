@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.2.18
-// @description  Check cash and PoPs, and optionally buy PoPs while keeping a cash reserve.
+// @version      0.2.19
+// @description  Manage PoPs, links and network hardware with optional automation and a cash reserve.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
 // @grant        none
@@ -29,53 +29,10 @@
     return { cash: S.cash, pops: S.pops, cities: CITIES, mode: S.mode };
   }
 
-  function normalise(value) {
-    return value.trim().normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
-  }
-
   const label = city => `${city.name} (${city.id.toUpperCase()})`;
   const money = new Intl.NumberFormat('en-US', {
     style: 'currency', currency: 'USD', maximumFractionDigits: 2, minimumFractionDigits: 0,
   });
-
-  function findCity(cities, query) {
-    const matches = cities.filter(city =>
-      [city.id, city.name, label(city)].some(text => normalise(text) === query));
-    if (matches.length !== 1) return { matches };
-    return { city: matches[0] };
-  }
-
-  function lookup(game, query) {
-    if (!query) return 'Enter a city name or code.';
-    const { city, matches } = findCity(game.cities, query);
-    if (!city) {
-      return matches.length > 1
-        ? `Which city? ${matches.map(label).join(', ')}.`
-        : 'No exact city match. Choose a suggestion or enter a city code.';
-    }
-    const title = label(city);
-    if (Object.hasOwn(game.pops, city.id)) return `${title}: PoP owned.`;
-    const unowned = `${title}: No PoP.`;
-    if (game.mode === 'puzzle') return `${unowned} Puzzle and Architect pricing isn't supported.`;
-    if (typeof cityOn !== 'function' || typeof newPopCost !== 'function') {
-      return `${unowned} This game version doesn't expose a startup quote.`;
-    }
-    try {
-      if (!cityOn(city.id)) return `${unowned} Not buildable in this network.`;
-      if (typeof cnCity === 'function' && cnCity(city.id) &&
-          (typeof cnOk !== 'function' || !cnOk())) {
-        return `${unowned} A China licence is required first.`;
-      }
-      // The game's total, including the configured standard routers. No build action.
-      const cost = newPopCost(city.id);
-      if (Number.isFinite(cost) && cost >= 0) {
-        return `${unowned} Startup: ${money.format(cost)} upfront.`;
-      }
-    } catch (_) {
-      // If internals change, do not display a guessed or partial price.
-    }
-    return `${unowned} Startup quote unavailable.`;
-  }
 
   const reserves = [[50e3, '$50k'], [500e3, '$500k'], [5e6, '$5m'],
     [50e6, '$50m'], [500e6, '$500m'], [1e9, '$1b'], [5e9, '$5b']];
@@ -1026,14 +983,17 @@
       };
       opticsCursor %= links.length;
       const rotated = links.slice(opticsCursor).concat(links.slice(0, opticsCursor));
-      const dark = rotated.filter(link => !(link.ch || []).some(optic => optG(optic, link) > 0));
+      const construction = rotated.filter(link => link.ready > S.day);
+      const completed = rotated.filter(link => !(link.ready > S.day));
+      const nextReady = construction.slice().sort((a, b) => a.ready - b.ready)[0];
+      const constructionNote = nextReady ? `🚧 ${construction.length} links under construction; ${nextReady.a.toUpperCase()} ↔ ${nextReady.b.toUpperCase()} ready in ${nextReady.ready - S.day} game days. Lighting is scheduled on completion; other automation continues.` : '';
+      const dark = completed.filter(link => !(link.ch || []).some(optic => optG(optic, link) > 0));
       const darkSet = new Set(dark);
-      const urgent = rotated.filter(link => !darkSet.has(link) && needsCapacity(link));
-      const routine = rotated.filter(link => !darkSet.has(link) && !needsCapacity(link));
+      const urgent = completed.filter(link => !darkSet.has(link) && needsCapacity(link));
+      const routine = completed.filter(link => !darkSet.has(link) && !needsCapacity(link));
       const pending = new Set([...dark, ...urgent]);
-      const readyDark = dark.filter(link => !(link.ready > S.day));
-      let last, blocker = dark.length && !readyDark.length ?
-        `${dark[0].a.toUpperCase()} ↔ ${dark[0].b.toUpperCase()}: waiting for construction.` : undefined;
+      const readyDark = dark;
+      let last, blocker;
       // Keep the budget for completed dark routes even if lighting is blocked.
       // Dark routes still under construction do not prevent repairs elsewhere.
       const work = readyDark.length ? readyDark : [...urgent, ...routine];
@@ -1050,7 +1010,7 @@
       }
       opticsCursor = (opticsCursor + 1) % links.length;
       opticsStatus.textContent = pending.size ? `${dark.length} dark/unlit links; ${urgent.length} other links need capacity work. ${blocker}` :
-        `Checked ${links.length} dark-fibre links. ${last}`;
+        `${completed.length ? `Checked ${completed.length} completed dark-fibre links. ${last}` : 'No completed links need capacity repairs.'} ${constructionNote}`;
       return pending.size ? CapacityScan.Pending : CapacityScan.Ready;
     } catch (_) {
       opticsEnable.checked = false;
@@ -1382,15 +1342,14 @@
       color: #c9c1d5 !important; background: #30283e !important;
       border-color: #655773 !important; cursor: not-allowed;
     }
-    #${rootId} select, #${rootId} input:not([type=checkbox]) {
+    #${rootId} select {
       color: #191328 !important; background: #fff !important;
       border: 1px solid #a494c4 !important; border-radius: 4px; padding: 3px;
     }
     @media (max-width: 600px) {
       #${rootId} .herder-status-row { grid-template-columns: minmax(0, 1fr) !important; gap: 2px !important; }
     }
-    #${rootId} button:focus-visible, #${rootId} select:focus-visible,
-    #${rootId} input:focus-visible { outline: 2px solid #c4a8ff; outline-offset: 2px; }
+    #${rootId} button:focus-visible, #${rootId} select:focus-visible { outline: 2px solid #c4a8ff; outline-offset: 2px; }
   `;
   add(panel, 'summary', 'Game Herder').style.cursor = 'pointer';
   const content = add(panel, 'div');
@@ -1405,20 +1364,6 @@
   statusBoard.style.display = 'grid';
   statusBoard.style.gap = '8px';
   statusBoard.style.marginBlock = '12px';
-  const row = add(content, 'label', 'City ');
-  const input = add(row, 'input');
-  input.placeholder = 'e.g. Brisbane or BNE';
-  input.autocomplete = 'off';
-  const options = add(content, 'datalist');
-  options.id = rootId + '-cities';
-  input.setAttribute('list', options.id);
-  const refresh = add(content, 'button', 'Refresh');
-  refresh.type = 'button';
-  refresh.style.marginInlineStart = '4px';
-  const result = add(content, 'p');
-  result.id = rootId + '-result';
-  result.setAttribute('aria-live', 'polite');
-
   const transitRow = add(content, 'p');
   const cancelTransit = add(transitRow, 'button', 'Cancel all transit connections…');
   cancelTransit.id = rootId + '-cancel-transit';
@@ -1466,57 +1411,46 @@
     if (!autoLinks.checked) checkLinkMaintenance();
   });
   const priorityRow = add(content, 'p');
-  const priorityLabel = add(priorityRow, 'label');
-  const linkPriority = add(priorityLabel, 'input');
-  linkPriority.type = 'checkbox';
+  const priorityLabel = add(priorityRow, 'label', 'Require one land neighbour before expansion ');
+  const linkPriority = add(priorityLabel, 'select');
   linkPriority.id = rootId + '-link-before-expansion';
-  linkPriority.checked = settings.linkBeforeExpansion;
-  priorityLabel.append(document.createTextNode(' Link every existing PoP to at least one land neighbour before adding PoPs'));
+  for (const [value, text] of [['on', 'On'], ['off', 'Off']]) {
+    const option = add(linkPriority, 'option', text);
+    option.value = value;
+  }
+  linkPriority.value = settings.linkBeforeExpansion ? 'on' : 'off';
   linkPriority.addEventListener('change', () => {
-    settings.linkBeforeExpansion = linkPriority.checked;
+    if (linkPriority.value !== 'on' && linkPriority.value !== 'off') return;
+    settings.linkBeforeExpansion = linkPriority.value === 'on';
     linkSweep = undefined;
     saveSettings();
   });
+  function automationButton(name) {
+    const button = document.createElement('button');
+    button.id = rootId + '-toggle-' + name;
+    button.type = 'button';
+    button.checked = false;
+    return button;
+  }
   const resilienceStatus = add(content, 'p', 'Resilience maintenance off.');
   resilienceStatus.id = rootId + '-resilience-status';
   const profitStatus = add(content, 'p');
   profitStatus.id = rootId + '-profit-status';
-  const autoLabel = add(content, 'label');
-  const autoBuy = add(autoLabel, 'input');
-  autoBuy.type = 'checkbox';
-  autoBuy.id = rootId + '-auto-buy';
-  autoLabel.append(document.createTextNode(' Automatically buy new PoPs'));
-  const linksRow = add(content, 'p');
-  const linksLabel = add(linksRow, 'label');
-  const autoLinks = add(linksLabel, 'input');
-  autoLinks.type = 'checkbox';
-  autoLinks.id = rootId + '-auto-links';
-  linksLabel.append(document.createTextNode(' Automatically buy and maintain land links'));
-  const resilienceRow = add(content, 'p');
-  const resilienceLabel = add(resilienceRow, 'label');
-  const resilienceEnable = add(resilienceLabel, 'input');
-  resilienceEnable.type = 'checkbox';
-  resilienceEnable.id = rootId + '-resilience-enable';
-  resilienceLabel.append(document.createTextNode(' Automatically maintain generators and second metro sites'));
-  const ixRow = add(content, 'p');
-  const ixLabel = add(ixRow, 'label');
-  const exchangeEnable = add(ixLabel, 'input');
-  exchangeEnable.type = 'checkbox';
-  exchangeEnable.id = rootId + '-ix-enable';
-  ixLabel.append(document.createTextNode(' Automatically maintain local Internet IX connections'));
+  const autoBuy = automationButton('auto-buy');
+  const autoLinks = automationButton('auto-links');
+  const resilienceEnable = automationButton('resilience-enable');
+  const exchangeEnable = automationButton('ix-enable');
   const routerRow = add(content, 'p');
   const routerLabel = add(routerRow, 'label');
-  const routerEnable = add(routerLabel, 'input');
-  routerEnable.id = rootId + '-router-enable';
-  routerEnable.type = 'checkbox';
-  routerLabel.append(document.createTextNode(' Automatically maintain routers — upgrade to '));
+  const routerEnable = automationButton('router-enable');
+  routerLabel.append(document.createTextNode('Upgrade to '));
   const routerSelect = add(routerLabel, 'select');
   routerSelect.id = rootId + '-router-target';
   routerSelect.style.maxWidth = '100%';
   const routerStatus = add(content, 'p');
   routerStatus.id = rootId + '-router-status';
   routerStatus.setAttribute('aria-live', 'polite');
-  add(content, 'small', 'Router replacements can briefly interrupt single-router sites.');
+  add(routerRow, 'small', ' Router replacements can briefly interrupt single-router sites.');
   routerEnable.addEventListener('change', () => {
     routerGame = typeof S === 'undefined' ? undefined : S;
     routerStatus.textContent = routerEnable.checked ? 'Router upgrades enabled; checking on the next tick.' : 'Router upgrades disabled.';
@@ -1532,10 +1466,8 @@
   });
   const broadbandRow = add(content, 'p');
   const broadbandLabel = add(broadbandRow, 'label');
-  const broadbandEnable = add(broadbandLabel, 'input');
-  broadbandEnable.type = 'checkbox';
-  broadbandEnable.id = rootId + '-broadband-enable';
-  broadbandLabel.append(document.createTextNode(' Automatically enable broadband — transit access '));
+  const broadbandEnable = automationButton('broadband-enable');
+  broadbandLabel.append(document.createTextNode('Transit access '));
   const broadbandSelect = add(broadbandLabel, 'select');
   broadbandSelect.id = rootId + '-broadband-access';
   for (const mode of broadbandModes) {
@@ -1558,12 +1490,7 @@
     broadbandCursor = 0;
     saveSettings();
   });
-  const opticsRow = add(content, 'p');
-  const opticsLabel = add(opticsRow, 'label');
-  const opticsEnable = add(opticsLabel, 'input');
-  opticsEnable.type = 'checkbox';
-  opticsEnable.id = rootId + '-optics-enable';
-  opticsLabel.append(document.createTextNode(' Automatically optimise dark-fibre optics'));
+  const opticsEnable = automationButton('optics-enable');
   const opticsStatus = add(content, 'p', 'Optics monitor disabled. Grow above 65%; shrink below 50% only when remaining capacity stays at or below 65%.');
   opticsStatus.id = rootId + '-optics-status';
   opticsStatus.setAttribute('aria-live', 'polite');
@@ -1621,13 +1548,13 @@
   for (const control of [autoBuy, autoLinks, resilienceEnable, exchangeEnable]) control.addEventListener('change', () => siteAutomationChanged(control));
 
   const dashboardLabels = [];
-  for (const [heading, nodes, control] of [
-    ['💰 Budget', [profitStatus]],
-    ['🏙️ PoPs', [automationStatus], autoBuy],
-    ['🔗 Links', [linkStatus, linkActivity], autoLinks],
+  for (const [heading, nodes, control, configuration] of [
+    ['💰 Budget', [profitStatus], undefined, [reserveRow]],
+    ['🏙️ PoPs', [automationStatus], autoBuy, [continentRow]],
+    ['🔗 Links', [linkStatus, linkActivity], autoLinks, [connectionRow, priorityRow]],
     ['🛡️ Resilience', [resilienceStatus], resilienceEnable],
-    ['🖧 Routers', [routerStatus], routerEnable],
-    ['🌐 Broadband', [broadbandStatus], broadbandEnable],
+    ['🖧 Routers', [routerStatus], routerEnable, [routerRow]],
+    ['🌐 Broadband', [broadbandStatus], broadbandEnable, [broadbandRow]],
     ['💡 Optics', [opticsStatus, opticsActivity], opticsEnable],
     ['🤝 Internet IX', [exchangeStatus, exchangePeeringStatus], exchangeEnable],
   ]) {
@@ -1637,10 +1564,11 @@
     section.style.gridTemplateColumns = 'minmax(100px, 170px) minmax(0, 1fr)';
     section.style.gap = '8px';
     section.style.borderBottom = '1px solid #493864';
-    const title = add(section, control ? 'button' : 'strong', heading);
+    const title = control || document.createElement('strong');
+    title.textContent = heading;
+    section.append(title);
     if (control) {
       title.type = 'button';
-      title.id = rootId + '-toggle-' + control.id.slice(rootId.length + 1);
       title.style.alignSelf = 'start';
       title.addEventListener('click', () => {
         if (control.disabled) return;
@@ -1653,6 +1581,16 @@
     }
     const messages = add(section, 'div');
     messages.style.overflowWrap = 'anywhere';
+    if (configuration?.length) {
+      const settingsRow = add(messages, 'div');
+      settingsRow.className = 'herder-row-settings';
+      settingsRow.style.display = 'flex';
+      settingsRow.style.flexWrap = 'wrap';
+      settingsRow.style.alignItems = 'center';
+      settingsRow.style.gap = '6px 16px';
+      settingsRow.style.marginBottom = '6px';
+      for (const row of configuration) { row.style.margin = '0'; settingsRow.append(row); }
+    }
     for (const node of nodes) { node.style.margin = '0 0 6px'; messages.append(node); }
   }
   function updateDashboardLabels() {
@@ -1668,36 +1606,22 @@
   routerStatus.textContent = 'Off — enable router maintenance for upgrades and port headroom.';
   exchangeStatus.textContent = 'Internet IX maintenance off.';
 
-  let catalogue;
   function redraw() {
     updateTransitControls();
     updateProfitStatus();
     syncRouterModels();
+    updateDashboardLabels();
     const game = currentGame();
     const cash = game.error ? 'Cash: unavailable' : `Cash: ${money.format(game.cash)}`;
     if (cash !== balance.textContent) balance.textContent = cash;
-    input.disabled = Boolean(game.error);
-    if (game.cities && catalogue !== game.cities) {
-      const entries = document.createDocumentFragment();
-      for (const city of game.cities) {
-        const option = add(entries, 'option');
-        option.value = label(city);
-      }
-      options.replaceChildren(entries);
-      catalogue = game.cities;
-    }
-    const message = game.error || lookup(game, normalise(input.value));
-    if (message !== result.textContent) result.textContent = message;
   }
 
-  // Keep the game's document-level keyboard shortcuts out of this input.
+  // Keep the game's document-level keyboard shortcuts out of panel controls.
   for (const type of ['keydown', 'keyup', 'keypress']) {
-    for (const control of [input, reserveSelect, continentSelect, connectionSelect, linkPriority, autoBuy, autoLinks, resilienceEnable, exchangeEnable, cancelTransit, routerEnable, routerSelect, broadbandEnable, broadbandSelect, opticsEnable]) {
+    for (const control of [reserveSelect, continentSelect, connectionSelect, linkPriority, autoBuy, autoLinks, resilienceEnable, exchangeEnable, cancelTransit, routerEnable, routerSelect, broadbandEnable, broadbandSelect, opticsEnable]) {
       control.addEventListener(type, event => event.stopPropagation());
     }
   }
-  input.addEventListener('input', redraw);
-  refresh.addEventListener('click', redraw);
   panel.addEventListener('toggle', () => { if (panel.open) redraw(); });
   redraw();
   checkLinkMaintenance();

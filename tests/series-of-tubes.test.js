@@ -21,8 +21,14 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
     }
     set id(value) { this._id = value; elements.set(value, this); }
     get id() { return this._id; }
-    append(child) { this.children.push(child); }
-    replaceChildren(child) { this.children = [child]; }
+    append(child) {
+      if(child.parentNode) {
+        const previous=child.parentNode.children;
+        previous.splice(previous.indexOf(child),1);
+      }
+      this.children.push(child);child.parentNode=this;
+    }
+    replaceChildren(child) { for(const old of this.children)old.parentNode=null;this.children=[];this.append(child); }
     setAttribute(key,value) { this.attributes[key]=value; }
     addEventListener(type, callback) { this.listeners[type] = callback; }
     dispatchEvent(event) { this.listeners[event.type]?.(event); }
@@ -311,7 +317,7 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
   };
   for (const id of owned) context.S.pops[id] = {};
   vm.runInContext(script, context);
-  const control = suffix => elements.get(`game-herder-tubes-${suffix}`);
+  const control = suffix => elements.get(`game-herder-tubes-${suffix}`) || elements.get(`game-herder-tubes-toggle-${suffix}`);
   const enable = () => { for (const id of ['auto-buy','auto-links','resilience-enable','ix-enable']) control(id).checked = true; control('auto-buy').listeners.change(); };
   return { context, purchases, exchanges, upgrades, renderedViews, fibreOrders, ixPorts, routerUpgrades, broadbandLaunches, routeServerCalls, peerAllCalls, opticalActions, control, enable, tick: () => tick(), storage };
 }
@@ -1915,16 +1921,15 @@ function opticalExpansion(app) {
 
 test('minimum link priority defaults on, persists off, and repairs isolated owned PoPs first', () => {
   const app = fibreSetup({ owned:['origin','n1','n2'],saved:{connectionTarget:3} });
-  assert.equal(app.control('link-before-expansion').checked,true);
+  assert.equal(app.control('link-before-expansion').value,'on');
   app.enable();
   assert.equal(app.purchases.length,0);
   assert.equal(app.fibreOrders.length,2);
   assert.ok(app.fibreOrders.every(link => ['origin','n1','n2'].includes(link.a) && ['origin','n1','n2'].includes(link.b)));
-  app.control('link-before-expansion').checked = false;
-  app.control('link-before-expansion').listeners.change();
+  app.control('link-before-expansion').change('off');
   assert.equal(JSON.parse(app.storage.get('game-herder-tubes-settings')).linkBeforeExpansion,false);
   const restored = fibreSetup({ saved:{linkBeforeExpansion:false} });
-  assert.equal(restored.control('link-before-expansion').checked,false);
+  assert.equal(restored.control('link-before-expansion').value,'off');
 });
 
 test('minimum connectivity holds expansion while cash is insufficient and can be bypassed', () => {
@@ -1932,8 +1937,7 @@ test('minimum connectivity holds expansion while cash is insufficient and can be
   app.enable();
   assert.match(app.control('link-status').textContent,/Link existing PoPs before expansion/);
   assert.equal(app.purchases.length,0);
-  app.control('link-before-expansion').checked = false;
-  app.control('link-before-expansion').listeners.change();
+  app.control('link-before-expansion').change('off');
   app.tick();
   assert.doesNotMatch(app.control('link-status').textContent,/Link existing PoPs before expansion/);
 });
@@ -2167,7 +2171,7 @@ test('wide status dashboard groups emoji-labelled live statuses without changing
   const board = app.control('status-board');
   assert.equal(board.children.length,8);
   assert.match(board.children.map(section=>section.children[0].textContent).join(' '),/💰 Budget.*🔗 Links.*🛡️ Resilience.*🌐 Broadband/);
-  assert.equal(board.children[2].children[1].children[0],app.control('link-status'));
+  assert.ok(board.children[2].children[1].children.includes(app.control('link-status')));
   assert.equal(app.control('router-enable').checked,false);
   assert.equal(app.control('auto-buy').checked,false);
 });
@@ -2317,14 +2321,15 @@ test('congested links hold expansion while waiting for funds or endpoint ports',
   }
 });
 
-test('unlit links under construction hold expansion until completed and lit', () => {
+test('unfinished fibres do not block expansion and are prioritised for lighting when ready', () => {
   const app=capacityPrioritySetup({link:{ready:105}});
-  app.enable();app.tick();
-  assert.equal(app.purchases.length,0);assert.equal(app.fibreOrders.length,0);
-  assert.match(app.control('optics-status').textContent,/waiting for construction/);
+  enableOnly(app,'auto-buy');app.tick();
+  assert.equal(app.purchases.length,2);assert.equal(app.fibreOrders.length,0);
+  assert.match(app.control('optics-status').textContent,/under construction.*ready in 5 game days/);
+  assert.doesNotMatch(app.control('optics-status').textContent,/dark\/unlit/);
   app.context.S.day=105;app.tick();assert.deepEqual(app.fibre.ch,['ultra']);
-  assert.equal(app.purchases.length,0);
-  app.tick();assert.equal(app.purchases.length,1);
+  assert.equal(app.purchases.length,2);
+  app.tick();assert.equal(app.purchases.length,3);
 });
 
 test('congested repair takes priority over safe surplus-optic removal on a healthy link', () => {
@@ -2552,4 +2557,32 @@ test('disabling link buying cancels an in-progress link sweep without enabling e
   app.control('toggle-auto-links').listeners.click();app.tick();app.tick();
   assert.equal(app.fibreOrders.length,count);assert.equal(app.purchases.length,0);
   assert.equal(app.control('auto-buy').checked,false);
+});
+
+
+function descendants(element) { return [element,...(element.children || []).flatMap(descendants)]; }
+
+test('the panel has no checkboxes or city lookup and each dropdown is in its feature row', () => {
+  const app=setup({routers:true});
+  const tree=descendants(app.context.document.body);
+  assert.equal(tree.filter(element=>element.tag==='input').length,0);
+  assert.equal(tree.filter(element=>element.tag==='datalist').length,0);
+  assert.equal(tree.some(element=>/Enter a city name or code/.test(element.textContent)),false);
+  assert.equal(tree.filter(element=>element.tag==='button' && /herder-toggle/.test(element.className)).length,7);
+  const board=app.control('status-board');
+  for(const [index,id] of [[0,'reserve'],[1,'continent'],[2,'connection-target'],[2,'link-before-expansion'],[4,'router-target'],[5,'broadband-access']]) {
+    assert.ok(descendants(board.children[index]).includes(app.control(id)),id);
+  }
+});
+
+test('unfinished routes do not freeze independent resilience or IX maintenance', () => {
+  const app=ixSetup({optics:true,resilience:true,cash:1e7});
+  app.context.S.pops.peer={};
+  app.context.S.links.push({id:'building',a:'site',b:'peer',kind:'df',own:true,sys:'roadm',km:100,regen:0,ch:[],ready:123});
+  enableOptics(app);enableOnly(app,'resilience-enable','ix-enable');
+  assert.equal(app.context.S.pops.site.gen,true);
+  app.tick();assert.equal(app.context.S.pops.site.site2,true);
+  app.tick();assert.equal(app.ixPorts.length,1);
+  assert.match(app.control('optics-status').textContent,/ready in 23 game days.*other automation continues/);
+  assert.equal(app.opticalActions.length,0);
 });
