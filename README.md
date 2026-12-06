@@ -37,24 +37,37 @@ its standard router configuration and normal save behavior.
   eligible owned land neighbours, before extra links toward the configured target,
   new PoPs or IX work. Pending construction counts; any existing land connection
   counts for this minimum. Sites without an eligible owned land peer do not block
-  expansion. Uncheck it to bypass this minimum-connectivity gate.
-- Check **Automatically buy, connect and maintain PoPs** to enable purchases; uncheck it to stop.
-  It starts off on each page load and turns off when a different network is loaded.
+  expansion. This pass requires link buying to be enabled; it never overrides
+  the link-buying switch. Uncheck it to bypass this minimum-connectivity gate.
+- **Automatically buy new PoPs** controls expansion only.
+- **Automatically buy and maintain land links** independently maintains the
+  connection target. With PoP buying off, it connects **owned PoPs only** and never
+  creates a destination PoP. With both on, links may create destination PoPs.
+- **Automatically maintain generators and second metro sites** independently
+  enables resilience work on existing and newly bought sites.
+- **Automatically maintain local Internet IX connections** independently enables
+  IX founding, main local IX ports and eligible peering setup.
+- Each automation has an emoji button in its status row. Click to enable/disable:
+  **green = enabled; red = disabled**, with matching On/Off text and pressed state.
+  Buttons and checkboxes stay synchronised. Budget is a read-only guard.
+  All enable switches start off on reload and disarm when a different save is
+  loaded. Changing one switch does not enable the others.
 - Every second, Herder considers the first eligible unowned city in the game's
   default **Room to grow** order: most potential eyeballs, then city name.
   It waits until that city's full startup cost plus your reserve is available,
   rather than buying a cheaper city further down the list. At most one PoP is
   selected by this ranking per check, even with the panel collapsed. Fibre builds
-  may create up to the configured target number of additional destination PoPs.
+  may create additional destination PoPs only when both PoP and link buying are enabled.
 - Off-map cities and cities requiring a China licence you don't own are skipped.
   After buying a PoP and its configured standard routers, Herder attempts a
-  generator and a second metro site, then the nearby-link cycle, then IXs. Cash reserve and
+  generator and a second metro site when resilience is enabled, then links when
+  link buying is enabled, then IXs when IX maintenance is enabled. Cash reserve and
   profitability are checked again before each purchase, using updated financials.
   A recurring resilience sweep also checks every existing owned PoP, installing
   missing generators first across the network, then second metro sites. It performs
   one resilience action per tick after the link pass and before expansion/IX work,
   and retries missing hardware later. Its next action, price and blocker are shown
-  in the Resilience status. This uses the PoP automation checkbox and the same
+  in the Resilience status. This uses its own resilience checkbox and the same
   reserve, profitability, manual-dialog and network-change guards.
   The game's rules exclude IX founding at sites with an existing exchange and
   at China sites. Broadband, transit, and licences still need to be arranged separately.
@@ -88,7 +101,7 @@ its standard router configuration and normal save behavior.
   twenty underlinked site checks per tick. A scan continues across ticks before
   expansion and IX spending resume. Newly created endpoints join later scans,
   so a timer tick never recursively expands the whole network.
-- While automation is enabled, IX maintenance scans owned PoPs each second and
+- While IX maintenance is enabled, it scans owned PoPs each second and
   updates up to **five IX sites per tick**, skipping completed or blocked sites
   immediately. A rotating cursor continues through the network across batches.
   New PoPs finish their nearby-link attempts before any IX purchases. It starts
@@ -128,7 +141,7 @@ The dropdown includes the game's full router catalogue, including Chonk 800 and
 The Router at the End of the Universe. The initial target is Chonk 800. The model
 selection is saved; automatic router purchases start off on reload and turn off
 when a different network is loaded. This checkbox works independently of the
-PoP/link/IX automation checkbox.
+PoP, land-link, resilience and IX checkboxes.
 
 Herder upgrades one eligible PoP per second directly to the selected model,
 replacing all routers at that site together. Sites with the fewest available
@@ -162,8 +175,8 @@ this checkbox and reports the failure. Manual dialogs pause router purchases.
 
 The responsive panel can use up to **900px** of horizontal space and shrinks to
 fit smaller screens. An emoji-labelled status board groups Budget, PoPs, Links,
-Resilience, Routers, Broadband, Optics and Internet IX, with per-feature On/Off
-labels. Existing live status nodes and last-action messages are shown together.
+Resilience, Routers, Broadband, Optics and Internet IX, with independent green/red emoji toggle
+buttons and per-feature On/Off labels. Existing live status nodes and last-action messages are shown together.
 Router and resilience waits identify the next action, price and available
 spending balance (after the saved minimum), without showing reserve calculations, or the relevant cooldown, unlock, port or
 router-limit blocker. Expansion and IX statuses explicitly say when they are
@@ -210,7 +223,7 @@ and unavailable-quote blockers are reported separately. A failed launch disables
 
 ### IX peering setup
 
-With PoP automation enabled, IX maintenance also configures peering on each
+With Internet IX maintenance enabled, it also configures peering on each
 purchased **main local Internet IX** port, including ports already present in a
 loaded save. It enables the route server once for open members, then requests
 all further sessions currently permitted by the game's peering rules. Selective
@@ -222,7 +235,7 @@ positive profit is still required. Up to five IX sites are updated per tick,
 preserving your selected site and tab. The IX peering readout shows the last
 configured exchange and its established-session count. Extra IXs are excluded.
 Owned exchanges are left alone because the game automatically establishes their
-qualifying member sessions. A failed setup stops PoP automation and reports it.
+qualifying member sessions. A failed setup pauses site automation and reports it.
 
 
 ### Dark-fibre optics monitor
@@ -234,7 +247,18 @@ While this monitor is enabled, existing-link capacity work takes priority over
 new links, new PoPs, broadband launches, resilience and IX spending. Unlit links
 (including those under construction) and links above **65%** utilisation hold
 expansion, even while waiting for funds, endpoint ports, reach upgrades or
-construction. Urgent links are checked before routine optic consolidation.
+construction. Completed dark/unlit fibres are lit first, ahead of congestion
+repairs and routine upgrades on already-lit links. Missing channel arrays and
+links whose installed optics cannot currently reach are also recognised as dark.
+An initial optic does not require a traffic measurement. The preferred unlocked
+module is installed as soon as it can operate, even at a reduced rate, before
+further regeneration toward full speed. If necessary, add only enough initial
+regeneration to make that first optic reachable. Smaller modules remain subject
+to the spare-only/maximum-regeneration purchase rule. Status reports explicitly
+identify previously dark fibres being lit and count outstanding dark links.
+If a completed dark link is blocked by funds, ports or prerequisites, other
+optical upgrades wait too. Routes still under construction allow repairs on
+already-lit links while construction completes.
 Router maintenance still runs first so it can free endpoint ports. After an
 optical action, expansion waits until the next cycle's capacity check. Healthy
 lower-speed links waiting for optional hardware upgrades do not block forever.
@@ -243,7 +267,8 @@ New link building is limited to **one route at a time** with this monitor enable
 that route must be ready and lit before more expansion. The Links and PoPs
 statuses explicitly show the capacity queue. Disabling the optics monitor
 bypasses this gate and restores the normal link batches. A failed optical action
-stops the monitor and pauses PoP automation until you explicitly re-enable it.
+stops the monitor and pauses PoP, link, resilience and IX automation until you
+explicitly re-enable the desired features.
 
 It makes at most one hardware change per tick using normal game actions,
 preserving your selected site/tab. Positive profit is required; optic purchases

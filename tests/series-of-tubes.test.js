@@ -14,6 +14,7 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
       this.children = [];
       this.style = {};
       this.listeners = {};
+      this.attributes = {};
       this.value = '';
       this.checked = false;
       this.textContent = '';
@@ -22,8 +23,9 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
     get id() { return this._id; }
     append(child) { this.children.push(child); }
     replaceChildren(child) { this.children = [child]; }
-    setAttribute() {}
+    setAttribute(key,value) { this.attributes[key]=value; }
     addEventListener(type, callback) { this.listeners[type] = callback; }
+    dispatchEvent(event) { this.listeners[event.type]?.(event); }
     change(value) { this.value = String(value); this.listeners.change(); }
   }
   const storage = new Map(saved ? [['game-herder-tubes-settings', JSON.stringify(saved)]] : []);
@@ -40,6 +42,7 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
   const opticalActions = [];
   let tick;
   const context = vm.createContext({
+    Event: class { constructor(type) { this.type = type; } },
     document: {
       body: new Element('body'), getElementById: id => elements.get(id),
       createElement: tag => new Element(tag), createDocumentFragment: () => new Element('fragment'),
@@ -309,7 +312,7 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
   for (const id of owned) context.S.pops[id] = {};
   vm.runInContext(script, context);
   const control = suffix => elements.get(`game-herder-tubes-${suffix}`);
-  const enable = () => { control('auto-buy').checked = true; control('auto-buy').listeners.change(); };
+  const enable = () => { for (const id of ['auto-buy','auto-links','resilience-enable','ix-enable']) control(id).checked = true; control('auto-buy').listeners.change(); };
   return { context, purchases, exchanges, upgrades, renderedViews, fibreOrders, ixPorts, routerUpgrades, broadbandLaunches, routeServerCalls, peerAllCalls, opticalActions, control, enable, tick: () => tick(), storage };
 }
 
@@ -727,7 +730,7 @@ test('maintenance founds own IX and revisits every owned PoP independently of ex
   assert.equal(app.exchanges.length, 2);
 });
 
-test('maintenance obeys reserve, profitability, free ports, master checkbox and save changes', () => {
+test('maintenance obeys reserve, profitability, free ports, its checkbox and save changes', () => {
   const app = ixSetup({ cash: 53999, saved: { profitableOnly: true } });
   app.enable();
   app.tick();
@@ -741,7 +744,7 @@ test('maintenance obeys reserve, profitability, free ports, master checkbox and 
   app.tick();
   assert.equal(app.ixPorts.length, 0);
   app.context.portsUsed = () => 0;
-  app.control('auto-buy').checked = false;
+  app.control('ix-enable').checked = false;
   app.tick();
   assert.equal(app.ixPorts.length, 0);
   app.context.portsUsed = () => 8;
@@ -952,7 +955,7 @@ test('existing-city scan retries missing links when money becomes available', ()
   assert.equal(app.fibreOrders.length, 5);
 });
 
-test('existing-city scan honours profitability, manual work and master disable', () => {
+test('existing-city scan honours profitability, manual work and link disable', () => {
   const app = fibreSetup({ owned: ['origin'], saved: { profitableOnly: true } });
   app.context.R.revMo = 0;
   app.enable();
@@ -963,6 +966,7 @@ test('existing-city scan honours profitability, manual work and master disable',
   assert.equal(app.fibreOrders.length, 0);
   app.context.UI.pending = null;
   app.control('auto-buy').checked = false;
+  app.control('auto-links').checked = false;
   app.tick();
   assert.equal(app.fibreOrders.length, 0);
 });
@@ -1318,7 +1322,7 @@ test('built-in profit rule blocks IX maintenance despite a saved opt-out', () =>
 
 test('link status explicitly says when automation is off and when the target is met', () => {
   const app = fibreSetup({ cash: 50000, owned: ['origin', 'n1'], saved: { connectionTarget: 1 } });
-  assert.match(app.control('link-status').textContent, /Automation is off/);
+  assert.match(app.control('link-status').textContent, /Link buying is off/);
   app.context.S.links.push({ id: 'one', a: 'origin', b: 'n1', kind: 'df', sub: false });
   app.enable();
   assert.match(app.control('link-status').textContent, /Target met; no link orders needed/);
@@ -1718,11 +1722,12 @@ test('unlit completed owned or leased dark fibre gets the fastest compatible opt
 test('terrestrial regeneration grows only to the count required for full fastest speed', () => {
   const app = opticalSetup({ link: { km: 12000 } });
   enableOptics(app);
-  for (let i = 0; i < 7; i++) app.tick();
-  assert.equal(app.fibre.regen, 7);
-  assert.equal(app.fibre.ch.length, 0);
   app.tick();
   assert.deepEqual(app.fibre.ch, ['ultra']);
+  assert.equal(app.fibre.regen, 0);
+  assert.equal(app.context.optG('ultra', app.fibre), 400);
+  for (let i = 0; i < 7; i++) app.tick();
+  assert.equal(app.fibre.regen, 7);
   app.tick();
   assert.equal(app.fibre.regen, 7);
   assert.equal(app.context.optG('ultra', app.fibre), 3200);
@@ -1732,7 +1737,7 @@ test('subsea fibre uses attainable optics without attempting unsupported regener
   const app = opticalSetup({ link: { sub: true, km: 6000 } });
   enableOptics(app); app.tick();
   assert.equal(app.fibre.regen, 0);
-  assert.deepEqual(app.fibre.ch, ['fast']);
+  assert.deepEqual(app.fibre.ch, ['ultra']);
   assert.equal(app.opticalActions.some(x => x.regen), false);
 });
 
@@ -1875,8 +1880,8 @@ test('exactly 50% does not prune and unreachable full-speed optics use the best 
   enableOptics(long);
   for (let i=0;i<9;i++) long.tick();
   assert.equal(long.fibre.regen, 8);
-  assert.deepEqual(long.fibre.ch, ['fast']);
-  assert.equal(long.context.optG('fast',long.fibre), 1600);
+  assert.deepEqual(long.fibre.ch, ['ultra']);
+  assert.equal(long.context.optG('ultra',long.fibre), 1600);
 });
 
 function opticalExpansion(app) {
@@ -2221,27 +2226,28 @@ test('spare smaller optics never displace a reachable faster 3.2T optic', () => 
 });
 
 test('a smaller module may be purchased at maximum regeneration when full-rate 3.2T cannot reach', () => {
-  const app = opticalSetup({link:{km:30000,regen:8}});
+  const app = opticalSetup({link:{km:30000,regen:8,ch:['ultra']},load:2000});
   assert.equal(app.context.optMode('ultra',app.fibre).g,1600);
   assert.equal(app.context.optMode('fast',app.fibre).g,1600);
   enableOptics(app);app.tick();
-  assert.deepEqual(app.fibre.ch,['fast']);
+  assert.deepEqual(app.fibre.ch,['ultra','fast']);
 });
 
 
 test('same-speed ties still buy 3.2T when full rate is reachable with more regeneration', () => {
   const app = opticalSetup({link:{km:4000}});
   enableOptics(app);
+  app.tick();assert.deepEqual(app.fibre.ch,['ultra']);
+  assert.equal(app.context.optG('ultra',app.fibre),1600);
   app.tick();assert.equal(app.fibre.regen,1);
   app.tick();assert.equal(app.fibre.regen,2);
-  app.tick();assert.deepEqual(app.fibre.ch,['ultra']);
 });
 
 test('smaller purchases wait for maximum regeneration on links that cannot reach full-rate 3.2T', () => {
-  const app = opticalSetup({link:{km:30000,regen:7}});
+  const app = opticalSetup({link:{km:30000,regen:7,ch:['ultra']},load:2000});
   enableOptics(app);app.tick();
-  assert.equal(app.fibre.regen,8);assert.equal(app.fibre.ch.length,0);
-  app.tick();assert.deepEqual(app.fibre.ch,['fast']);
+  assert.equal(app.fibre.regen,8);assert.equal(app.fibre.ch.length,1);
+  app.tick();assert.deepEqual(app.fibre.ch,['ultra','fast']);
   assert.match(app.control('optics-activity').textContent,/regeneration at maximum/);
 });
 
@@ -2260,6 +2266,7 @@ test('router class does not justify buying below the unlocked target, but compat
 
 test('small spare reuse before maximum regeneration does not prevent later reach upgrades', () => {
   const app = opticalSetup({link:{km:14000,regen:1}});
+  app.context.S.pops.small.routerClass=2;
   app.context.S.spares.fast=2;
   enableOptics(app);app.tick();
   assert.deepEqual(app.fibre.ch,['fast']);assert.equal(app.fibre.regen,1);
@@ -2398,7 +2405,151 @@ test('all locked optics cause no spending, including locked modules held in spar
 });
 
 test('lower-tier targets still require sufficient regeneration before buying below that unlocked target', () => {
-  const app=opticalSetup({link:{km:12000,regen:7}});app.context.opticLevel=3;
-  enableOptics(app);app.tick();assert.equal(app.fibre.regen,8);assert.equal(app.fibre.ch.length,0);
-  app.tick();assert.deepEqual(app.fibre.ch,['slow']);
+  const app=opticalSetup({link:{km:12000,regen:7,ch:['mid']},load:300});app.context.opticLevel=3;
+  enableOptics(app);app.tick();assert.equal(app.fibre.regen,8);assert.equal(app.fibre.ch.length,1);
+  app.tick();assert.deepEqual(app.fibre.ch,['mid','slow']);
+});
+
+
+test('completed dark fibres with missing channel arrays light up without load measurements', () => {
+  for(const own of [true,false]) {
+    const app=opticalSetup({link:{own,km:4000},load:null});
+    delete app.fibre.ch;
+    enableOptics(app);app.tick();
+    assert.deepEqual(app.fibre.ch,['ultra']);
+    assert.equal(app.fibre.regen,0);
+    assert.match(app.control('optics-status').textContent,/lit previously dark fibre/);
+  }
+});
+
+test('dark fibre lighting takes priority over congestion repair on an already lit link', () => {
+  const app=opticalSetup({link:{ch:['ultra']},load:2500});
+  app.context.S.links.push({id:'dark',a:'small',b:'alpha',kind:'df',own:true,sys:'roadm',km:4000,ready:0,regen:0,ch:[]});
+  enableOptics(app);app.tick();
+  assert.deepEqual(app.opticalActions,[{add:'ultra',id:'dark'}]);
+});
+
+test('dark links prepare only the reach needed to install an initial preferred optic, then optimise', () => {
+  const app=opticalSetup({link:{km:30000}});
+  enableOptics(app);app.tick();app.tick();
+  assert.equal(app.fibre.regen,2);assert.equal(app.fibre.ch.length,0);
+  app.tick();assert.deepEqual(app.fibre.ch,['ultra']);
+  assert.equal(app.context.optG('ultra',app.fibre),400);
+  app.tick();assert.equal(app.fibre.regen,3);
+});
+
+
+test('a completed dark route blocked on ports holds spending on already-lit routes', () => {
+  const app=opticalSetup({link:{ch:['ultra']},load:2500});
+  app.context.S.pops.zulu={maxPorts:0};
+  app.context.S.links.push({id:'dark',a:'small',b:'zulu',kind:'df',own:true,sys:'roadm',km:100,ready:0,regen:0,ch:[]});
+  enableOptics(app);app.tick();
+  assert.equal(app.opticalActions.length,0);
+  assert.match(app.control('optics-status').textContent,/1 dark\/unlit links/);
+  app.context.S.pops.zulu.maxPorts=64;app.tick();
+  assert.deepEqual(app.opticalActions,[{add:'ultra',id:'dark'}]);
+});
+
+
+function enableOnly(app,...ids) {
+  for(const id of ids) app.control(id).checked=true;
+  app.control(ids[0]).listeners.change();
+}
+
+test('link buying independently connects only owned PoPs when expansion is disabled', () => {
+  const app=fibreSetup({owned:['origin','n7'],resilience:true,ix:true});
+  enableOnly(app,'auto-links');
+  assert.equal(app.control('auto-buy').checked,false);
+  assert.deepEqual(app.fibreOrders.map(link=>[link.a,link.b]),[['origin','n7']]);
+  for(let i=0;i<3;i++)app.tick();
+  assert.equal(app.purchases.length,0);
+  assert.deepEqual(Object.keys(app.context.S.pops).sort(),['n7','origin']);
+  assert.equal(app.upgrades.length,0);assert.equal(app.exchanges.length,0);
+  assert.match(app.control('link-status').textContent,/Existing PoPs only/);
+});
+
+test('PoP-only buying does not order links or install resilience or IX hardware', () => {
+  const app=fibreSetup({resilience:true,ix:true});
+  enableOnly(app,'auto-buy');
+  assert.equal(app.purchases.length,1);assert.equal(app.fibreOrders.length,0);
+  assert.equal(app.upgrades.length,0);assert.equal(app.exchanges.length,0);
+  assert.equal(app.control('auto-links').checked,false);
+});
+
+test('resilience can maintain existing sites with PoP and link buying disabled', () => {
+  const app=setup({resilience:true,cash:1e7,owned:['small']});
+  enableOnly(app,'resilience-enable');app.tick();
+  assert.equal(app.context.S.pops.small.gen,true);assert.equal(app.context.S.pops.small.site2,true);
+  assert.equal(app.purchases.length,0);assert.equal(app.fibreOrders.length,0);
+  app.control('resilience-enable').checked=false;app.control('resilience-enable').listeners.change();
+  app.context.S.pops.alpha={};app.tick();
+  assert.equal(app.context.S.pops.alpha.gen,undefined);
+});
+
+test('IX maintenance can operate independently of PoP, link and resilience purchases', () => {
+  const app=ixSetup({cash:1e7});
+  enableOnly(app,'ix-enable');
+  assert.equal(app.ixPorts.length,1);
+  assert.equal(app.control('auto-buy').checked,false);
+  assert.equal(app.control('auto-links').checked,false);
+  assert.equal(app.control('resilience-enable').checked,false);
+});
+
+test('all independent site controls start off and disarm after changing saves', () => {
+  const app=setup({cash:0,resilience:true,ix:true});
+  const ids=['auto-buy','auto-links','resilience-enable','ix-enable'];
+  for(const id of ids)assert.equal(app.control(id).checked,false);
+  enableOnly(app,...ids);
+  app.context.S={...app.context.S};app.tick();
+  for(const id of ids)assert.equal(app.control(id).checked,false);
+});
+
+test('emoji buttons toggle the matching control with red/off and green/on states', () => {
+  const app=setup({cash:0,routers:true});
+  for(const id of ['auto-buy','auto-links','resilience-enable','ix-enable','router-enable','broadband-enable','optics-enable']) {
+    const button=app.control('toggle-'+id),checkbox=app.control(id);
+    assert.match(button.className,/herder-off/);
+    assert.equal(button.attributes['aria-pressed'],'false');
+    button.listeners.click();
+    assert.equal(checkbox.checked,true,id);
+    assert.match(button.className,/herder-on/);
+    assert.equal(button.attributes['aria-pressed'],'true');
+    button.listeners.click();
+    assert.equal(checkbox.checked,false,id);
+    assert.match(button.className,/herder-off/);
+    assert.equal(button.attributes['aria-pressed'],'false');
+  }
+});
+
+test('checkbox changes and error-driven disables stay synchronised with emoji buttons', () => {
+  const app=fibreSetup({owned:['origin','n1']});
+  app.context.ACT.orderDf=()=>{};
+  enableOnly(app,'auto-links');
+  assert.equal(app.control('auto-links').checked,false);
+  assert.match(app.control('toggle-auto-links').className,/herder-off/);
+  const routers=setup({routers:true,cash:0});
+  enableRouters(routers);routers.tick();
+  assert.match(routers.control('toggle-router-enable').className,/herder-on/);
+});
+
+
+test('enabling one feature on a new save does not rearm other previously enabled features', () => {
+  const app=fibreSetup({cash:0,owned:['origin','n1']});
+  enableOnly(app,'auto-links');
+  app.context.S={...app.context.S};
+  app.control('toggle-auto-buy').listeners.click();
+  assert.equal(app.control('auto-buy').checked,true);
+  assert.equal(app.control('auto-links').checked,false);
+  assert.match(app.control('toggle-auto-links').className,/herder-off/);
+});
+
+
+test('disabling link buying cancels an in-progress link sweep without enabling expansion', () => {
+  const app=fibreSetup({owned:['origin','n1','n2','n3','n4','n5','n6','n7'],saved:{connectionTarget:3}});
+  enableOnly(app,'auto-links');
+  const count=app.fibreOrders.length;
+  assert.ok(count>0);
+  app.control('toggle-auto-links').listeners.click();app.tick();app.tick();
+  assert.equal(app.fibreOrders.length,count);assert.equal(app.purchases.length,0);
+  assert.equal(app.control('auto-buy').checked,false);
 });
