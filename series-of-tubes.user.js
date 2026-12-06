@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.2.14
+// @version      0.2.15
 // @description  Check cash and PoPs, and optionally buy PoPs while keeping a cash reserve.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
@@ -160,6 +160,14 @@
     }
   }
 
+  function spendingExplanation(cost) {
+    if (!Number.isFinite(cost) || cost < 0) return 'quote unavailable';
+    const required = cost + settings.reserve;
+    if (!isProfitable()) return `positive monthly profit required; price ${money.format(cost)}, reserve ${money.format(settings.reserve)}`;
+    if (!canSpendAutomatically(cost)) return `need ${money.format(required)} cash (${money.format(cost)} price + ${money.format(settings.reserve)} reserve); have ${money.format(S.cash)}, short ${money.format(Math.max(0, required - S.cash))}`;
+    return `price ${money.format(cost)}; reserve ${money.format(settings.reserve)}`;
+  }
+
   function installUpgrade(city, name, cost, action, installed) {
     if (gameDialogOpen()) return `${name} deferred while a game dialog is open.`;
     if (installed()) return `${name} already installed.`;
@@ -167,7 +175,7 @@
       return `${name} unavailable in this game version.`;
     }
     if (!canSpendAutomatically(cost)) {
-      return `${name} skipped to preserve the cash reserve or profitability requirement.`;
+      return `${name} waiting: ${spendingExplanation(cost)}.`;
     }
     performAutomaticAction(() => action({ city }));
     if (!installed() || S.cash < settings.reserve) {
@@ -186,6 +194,43 @@
     return `${generator} ${metro}`;
   }
 
+  function checkResilienceMaintenance() {
+    if (!autoBuy.checked) { resilienceStatus.textContent = 'Off — enable PoP automation to maintain existing sites.'; return true; }
+    const game = currentGame();
+    if (game.error || game.mode === 'puzzle' || (typeof pzOn === 'function' && pzOn())) return true;
+    if (gameDialogOpen()) { resilienceStatus.textContent = 'Waiting for the game dialog or manual build to close.'; return false; }
+    const upgrades = [
+      { key: 'gen', name: 'Generator', cost: typeof GEN_COST === 'undefined' ? undefined : GEN_COST, action: ACT.addGen },
+      { key: 'site2', name: 'Second metro site', cost: typeof SITE2_COST === 'undefined' ? undefined : SITE2_COST, action: ACT.addSite },
+    ];
+    if (upgrades.some(upgrade => typeof upgrade.action !== 'function' || !Number.isFinite(upgrade.cost) || upgrade.cost < 0)) {
+      resilienceStatus.textContent = 'Resilience maintenance unavailable in this game version.';
+      return true;
+    }
+    let waiting;
+    try {
+      // Generators first across the whole network, then second metro sites.
+      for (const upgrade of upgrades) for (const city of game.cities) {
+        if (!Object.hasOwn(game.pops, city.id) || game.pops[city.id][upgrade.key]) continue;
+        const description = `${upgrade.name} at ${label(city)}`;
+        if (!canSpendAutomatically(upgrade.cost)) {
+          waiting ||= `Next: ${description} — ${spendingExplanation(upgrade.cost)}.`;
+          continue;
+        }
+        resilienceStatus.textContent = `${label(city)}: ` + installUpgrade(city.id, upgrade.name, upgrade.cost,
+          upgrade.action, () => Boolean(S.pops[city.id]?.[upgrade.key]));
+        return false;
+      }
+      resilienceStatus.textContent = waiting || 'All owned PoPs have a generator and second metro site.';
+      return !waiting;
+    } catch (_) {
+      autoBuy.checked = false;
+      automationError = 'Automation stopped: resilience purchase or quote failed.';
+      resilienceStatus.textContent = automationError;
+      return false;
+    }
+  }
+
   function foundExchange(city) {
     if (gameDialogOpen()) return 'IX deferred while a game dialog is open.';
     if (typeof foundIxWhy !== 'function' || typeof MYIX_COST === 'undefined' ||
@@ -197,7 +242,7 @@
     if (!Number.isFinite(MYIX_COST) || MYIX_COST < 0) return 'IX startup quote unavailable.';
     // The PoP action refreshes financials; check profitability and cash again for the IX.
     if (!canSpendAutomatically(MYIX_COST)) {
-      return 'IX skipped to preserve the cash reserve or profitability requirement.';
+      return `IX waiting: ${spendingExplanation(MYIX_COST)}.`;
     }
     performAutomaticAction(() => ACT.foundIx({ city }));
     if (!Object.hasOwn(S.myIx, city) || S.cash < settings.reserve) {
@@ -275,6 +320,46 @@
     }
   }
 
+  const LinkBenefit = Object.freeze({ None: 0, AlternatePath: 1, JoinNetworks: 2 });
+
+  function networkTopology() {
+    const graph = new Map(Object.keys(S.pops).map(city => [city, []]));
+    for (const [index, link] of S.links.entries()) {
+      if (link.sub || !graph.has(link.a) || !graph.has(link.b) || link.a === link.b) continue;
+      graph.get(link.a).push({ to: link.b, edge: index });
+      graph.get(link.b).push({ to: link.a, edge: index });
+    }
+    const discovered = new Map(), low = new Map(), bridges = new Set();
+    let time = 0;
+    function visit(city, parentEdge) {
+      discovered.set(city, ++time); low.set(city, time);
+      for (const { to, edge } of graph.get(city)) {
+        if (edge === parentEdge) continue;
+        if (!discovered.has(to)) {
+          visit(to, edge);
+          low.set(city, Math.min(low.get(city), low.get(to)));
+          if (low.get(to) > discovered.get(city)) bridges.add(edge);
+        } else low.set(city, Math.min(low.get(city), discovered.get(to)));
+      }
+    }
+    for (const city of graph.keys()) if (!discovered.has(city)) visit(city, undefined);
+    function components(ignoreBridges) {
+      const groups = new Map();
+      for (const city of graph.keys()) {
+        if (groups.has(city)) continue;
+        const pending = [city]; groups.set(city, city);
+        while (pending.length) for (const { to, edge } of graph.get(pending.pop())) {
+          if (groups.has(to) || (ignoreBridges && bridges.has(edge))) continue;
+          groups.set(to, city); pending.push(to);
+        }
+      }
+      return groups;
+    }
+    const connected = components(false), resilient = components(true);
+    return (a, b) => !connected.has(b) ? LinkBenefit.None : connected.get(a) !== connected.get(b) ? LinkBenefit.JoinNetworks :
+      resilient.get(a) !== resilient.get(b) ? LinkBenefit.AlternatePath : LinkBenefit.None;
+  }
+
   function connectNearby(city, { limit = settings.connectionTarget, onBuilt = () => {}, onReport = () => {}, deferExchanges = false, existingLandOnly = false } = {}) {
     const needed = Math.min(limit, settings.connectionTarget - landNeighbours(city).size);
     if (needed <= 0) return `Already linked to at least ${settings.connectionTarget} distinct cities over land fibre.`;
@@ -294,12 +379,20 @@
     if (nearby.some(c => !Number.isFinite(c.km) || c.km < 0)) {
       return 'Nearby city distances unavailable.';
     }
-    nearby.sort((a, b) => a.km - b.km || a.city.name.localeCompare(b.city.name));
+    // Rank buildable owned peers by network benefit before distance. New cities
+    // remain in the shortlist when there is no useful owned-network repair.
+    let benefit = networkTopology();
+    const score = candidate => !isSub(city, candidate.city.id) && dfAllowed(city, candidate.city.id) &&
+      !S.links.some(link => (link.a === city && link.b === candidate.city.id) ||
+        (link.b === city && link.a === candidate.city.id)) ? benefit(city, candidate.city.id) : 0;
+    for (const candidate of nearby) candidate.benefit = score(candidate);
+    nearby.sort((a, b) => b.benefit - a.benefit || a.km - b.km || a.city.name.localeCompare(b.city.name));
     const built = [];
     const report = new LinkScanResults();
     const newEndpoints = [];
-    for (const candidate of nearby.slice(0, shortlistSize)) {
-      if (built.length >= needed) break;
+    const shortlist = nearby.slice(0, shortlistSize);
+    while (shortlist.length && built.length < needed) {
+      const candidate = shortlist.shift();
       if (gameDialogOpen()) { report.manual++; break; }
       const destination = candidate.city.id;
       report.considered++;
@@ -336,7 +429,7 @@
         throw new Error('Land fibre build did not complete as quoted.');
       }
       const ready = Number.isFinite(link.ready) && link.ready > S.day ? ` Ready in ${link.ready - S.day} game days.` : '';
-      linkActivity.textContent = `Last link order: ${city.toUpperCase()} → ${label(candidate.city)} for ${money.format(cost)} using ${specification.n}.${ready} Optical channels still need to be installed.`;
+      linkActivity.textContent = `Last link order: ${city.toUpperCase()} → ${label(candidate.city)} for ${money.format(cost)} using ${specification.n}.${ready} Optical channels still need to be installed.${candidate.benefit === LinkBenefit.JoinNetworks ? ' Joins disconnected owned networks.' : candidate.benefit === LinkBenefit.AlternatePath ? ' Adds an alternative path around a single-link dependency.' : ''}`;
       built.push(candidate.city.name);
       onBuilt();
       // Equip newly created endpoints, without recursively building more links.
@@ -344,11 +437,15 @@
         addResilience(destination);
         newEndpoints.push(destination);
       }
+      // Each successful order changes components and bridge dependencies.
+      benefit = networkTopology();
+      for (const remaining of shortlist) remaining.benefit = score(remaining);
+      shortlist.sort((a, b) => b.benefit - a.benefit || a.km - b.km || a.city.name.localeCompare(b.city.name));
     }
     onReport(report);
     if (!deferExchanges) for (const destination of newEndpoints) foundExchange(destination);
     return built.length ? `Ordered land fibre to ${built.join(', ')} using ${specification.n}.` :
-      `No link ordered among the ${shortlistSize} closest cities: ${report.describe()}`;
+      `No link ordered among the ${shortlistSize} prioritised candidate cities: ${report.describe()}`;
   }
 
   function minimumLinkCandidates() {
@@ -463,6 +560,11 @@
       current.maxP <= target.maxP && current.maxLT <= target.maxLT;
   }
 
+  function routerAtLeastTarget(current, target) {
+    return current && target && ['cls', 'cap', 'maxP', 'maxLT'].every(key =>
+      Number.isFinite(current[key]) && Number.isFinite(target[key]) && current[key] >= target[key]);
+  }
+
   function checkRouterUpgrades() {
     if (!routerEnable.checked) return;
     if (typeof S === 'undefined' || S !== routerGame) {
@@ -492,22 +594,28 @@
       const cities = game.cities.filter(city => Object.hasOwn(game.pops, city.id)).map(city => {
         const maximum = portsMax(city.id), used = portsUsed(city.id);
         const free = Number.isFinite(maximum) && Number.isFinite(used) ? maximum - used : Infinity;
-        return { city, free };
-      }).sort((a, b) => a.free - b.free || a.city.id.localeCompare(b.city.id));
+        const load = typeof R === 'undefined' ? undefined : R?.nodeLoad?.[city.id];
+        const capacity = typeof R === 'undefined' ? undefined : R?.nodeCap?.[city.id];
+        const routing = typeof RW !== 'undefined' && RW?.job && !RW.off;
+        const utilisation = !routing && Number.isFinite(load) && load >= 0 && Number.isFinite(capacity) && capacity > 0 ? load / capacity : 0;
+        return { city, free, utilisation };
+      }).sort((a, b) => Number(b.utilisation >= 0.8) - Number(a.utilisation >= 0.8) ||
+        a.free - b.free || b.utilisation - a.utilisation || a.city.id.localeCompare(b.city.id));
       let below = 0, full = 0;
-      for (const { city, free } of cities) {
+      const blockers = [];
+      for (const { city, free, utilisation } of cities) {
         const pop = game.pops[city.id];
         const current = RG[pop.rgen || 0];
-        if ((pop.rgen || 0) === target || routerBelowTarget(model, current)) {
-          if (!Number.isFinite(free) || free > 0) continue;
+        if (routerAtLeastTarget(current, model)) {
+          if (!Number.isFinite(free) || free >= 2) continue;
           full++;
           if (typeof ACT.addRouter !== 'function' || typeof routerCost !== 'function' ||
-              typeof RMAX === 'undefined' || !Number.isInteger(RMAX) || RMAX < 1) continue;
+              typeof RMAX === 'undefined' || !Number.isInteger(RMAX) || RMAX < 1) { blockers.push(`${label(city)}: router-addition support unavailable`); continue; }
           const generation = pop.rgen || 0, count = pop.routers || 1;
-          if (!Number.isInteger(count) || count < 1 || count >= RMAX) continue;
+          if (!Number.isInteger(count) || count < 1 || count >= RMAX) { blockers.push(`${label(city)}: router limit reached (${count}/${RMAX})`); continue; }
           // Native quote includes the current model and extra chassis/cage costs.
           const cost = routerCost(pop.rgen || 0, count);
-          if (!canSpendAutomatically(cost)) continue;
+          if (!canSpendAutomatically(cost)) { blockers.push(`Next: add router at ${label(city)} (${free} free ports) — ${spendingExplanation(cost)}`); continue; }
           performAutomaticAction(() => ACT.addRouter({ city: city.id }));
           if (S !== routerGame || S.pops[city.id]?.routers !== count + 1 ||
               (S.pops[city.id]?.rgen || 0) !== generation || S.cash < settings.reserve) {
@@ -518,19 +626,21 @@
         }
         if (!routerBelowTarget(current, model)) continue;
         below++;
-        if (pop.rupDay === S.day || modelFits(city.id, target)) continue;
+        if (pop.rupDay === S.day) { blockers.push(`${label(city)}: same-day router replacement cooldown`); continue; }
+        const fit = modelFits(city.id, target);
+        if (fit) { blockers.push(`${label(city)}: ${fit}`); continue; }
         // swapCost includes all routers at this PoP and the native trade-in credit.
         const cost = swapCost(city.id, target);
-        if (!canSpendAutomatically(cost)) continue;
+        if (!canSpendAutomatically(cost)) { blockers.push(`Next: upgrade ${label(city)} to ${model.n} — ${spendingExplanation(cost)}`); continue; }
         performAutomaticAction(() => ACT.upRouter({ city: city.id, g: target }));
         if (S !== routerGame || S.pops[city.id]?.rgen !== target || S.cash < settings.reserve) {
           throw new Error('Router replacement did not complete as quoted.');
         }
-        routerStatus.textContent = `Upgraded ${label(city)} to ${model.n} for ${money.format(cost)}. Prioritised by fewest free ports${Number.isFinite(free) ? ` (${free} before upgrade)` : ' (port count unavailable)'}.`;
+        routerStatus.textContent = `Upgraded ${label(city)} to ${model.n} for ${money.format(cost)}. ${utilisation >= 0.8 ? `Congestion priority: ${(utilisation * 100).toFixed(1)}% forwarding utilisation. ` : ''}Prioritised by fewest free ports${Number.isFinite(free) ? ` (${free} before upgrade)` : ' (port count unavailable)'}.`;
         return; // Progress one PoP per tick and recompute financials between swaps.
       }
-      routerStatus.textContent = below || full ? `${below} sites below ${model.n}; ${full} sites at/above target with no free ports. Waiting for funds, profit, cooldowns, router limits or required game support.` :
-        'No routers below the selected target or full sites needing another router.';
+      routerStatus.textContent = below || full ? `${below} sites below ${model.n}; ${full} sites at/above target with fewer than two free ports. ${blockers.slice(0, 3).join('; ')}.` :
+        'No routers below the selected target or sites needing port headroom.';
     } catch (_) {
       routerEnable.checked = false;
       routerStatus.textContent = 'Router upgrades stopped: purchase or quote failed. Review the game before enabling again.';
@@ -848,22 +958,34 @@
   }
 
   function runAutomationCycle() {
-    updateTransitControls();
-    updateProfitStatus();
-    syncRouterModels();
-    if (autoBuy.checked && (typeof S === 'undefined' || S !== automatedGame)) {
-      autoBuy.checked = false;
-      automatedGame = undefined;
-      linkSweep = undefined;
-    }
-    // Finish a complete existing-PoP link pass before expansion or IX spending.
-    const linksComplete = checkMinimumConnectivity() && checkLinkMaintenance();
-    checkRouterUpgrades();
-    checkBroadband();
-    checkOpticalLinks();
-    if (!linksComplete) return;
-    checkAutomation();
-    checkExchangeMaintenance();
+    try {
+      updateTransitControls();
+      updateProfitStatus();
+      syncRouterModels();
+      if (autoBuy.checked && (typeof S === 'undefined' || S !== automatedGame)) {
+        autoBuy.checked = false;
+        automatedGame = undefined;
+        linkSweep = undefined;
+      }
+      // Finish a complete existing-PoP link pass before expansion or IX spending.
+      const linksComplete = checkMinimumConnectivity() && checkLinkMaintenance();
+      checkRouterUpgrades();
+      checkBroadband();
+      checkOpticalLinks();
+      if (!linksComplete) {
+        automationStatus.textContent = autoBuy.checked ? '⏳ PoP expansion queued behind the existing-PoP link pass. See Links for the next route and blocker.' : automationError || 'PoP automation off.';
+        exchangeStatus.textContent = '⏳ IX work queued behind the existing-PoP link pass.';
+        resilienceStatus.textContent = '⏳ Resilience sweep queued behind the existing-PoP link pass.';
+        return;
+      }
+      if (!checkResilienceMaintenance()) {
+        automationStatus.textContent = automationError || '⏳ PoP expansion queued behind resilience maintenance. See Resilience for the next action and quote.';
+        exchangeStatus.textContent = '⏳ IX work queued behind resilience maintenance.';
+        return;
+      }
+      checkAutomation();
+      checkExchangeMaintenance();
+    } finally { updateDashboardLabels(); }
   }
 
   function maintainExchange(city) {
@@ -924,7 +1046,7 @@
     candidates.sort((a, b) => a.cost - b.cost || a.id.localeCompare(b.id));
     const next = candidates[0];
     if (!next || !canSpendAutomatically(next.cost)) {
-      exchangeStatus.textContent = `${label(city)}: waiting to install a ${PORT[tier].n} IX port.`;
+      exchangeStatus.textContent = `${label(city)}: next ${PORT[tier].n} IX port — ${next ? spendingExplanation(next.cost) : 'waiting for router ports or an available negotiated quote'}.`;
       return;
     }
     performAutomaticAction(() => withBuildSettings(() => {
@@ -1025,7 +1147,7 @@
         return;
       }
       if (!canSpendAutomatically(next.cost)) {
-        automationStatus.textContent = `Waiting for ${money.format(next.cost + settings.reserve)}: ${description}.`;
+        automationStatus.textContent = `Waiting for ${money.format(next.cost + settings.reserve)}: ${description}; ${spendingExplanation(next.cost)}.`;
         return;
       }
       // The normal game action applies standard routers, refreshes the game and saves.
@@ -1138,16 +1260,25 @@
       color: #191328 !important; background: #fff !important;
       border: 1px solid #a494c4 !important; border-radius: 4px; padding: 3px;
     }
+    @media (max-width: 600px) {
+      #${rootId} .herder-status-row { grid-template-columns: minmax(0, 1fr) !important; gap: 2px !important; }
+    }
     #${rootId} button:focus-visible, #${rootId} select:focus-visible,
     #${rootId} input:focus-visible { outline: 2px solid #c4a8ff; outline-offset: 2px; }
   `;
   add(panel, 'summary', 'Game Herder').style.cursor = 'pointer';
   const content = add(panel, 'div');
-  content.style.width = 'min(300px, calc(100vw - 50px))';
+  content.style.width = 'min(900px, calc(100vw - 50px))';
   content.style.maxHeight = '70vh';
   content.style.overflowY = 'auto';
   const balance = add(content, 'p');
   balance.id = rootId + '-cash';
+  const statusBoard = add(content, 'section');
+  statusBoard.id = rootId + '-status-board';
+  statusBoard.setAttribute('aria-label', 'Automation status');
+  statusBoard.style.display = 'grid';
+  statusBoard.style.gap = '8px';
+  statusBoard.style.marginBlock = '12px';
   const row = add(content, 'label', 'City ');
   const input = add(row, 'input');
   input.placeholder = 'e.g. Brisbane or BNE';
@@ -1220,6 +1351,8 @@
     linkSweep = undefined;
     saveSettings();
   });
+  const resilienceStatus = add(content, 'p', 'Off — enable PoP automation to maintain existing sites.');
+  resilienceStatus.id = rootId + '-resilience-status';
   const profitStatus = add(content, 'p');
   profitStatus.id = rootId + '-profit-status';
   const autoLabel = add(content, 'label');
@@ -1232,7 +1365,7 @@
   const routerEnable = add(routerLabel, 'input');
   routerEnable.id = rootId + '-router-enable';
   routerEnable.type = 'checkbox';
-  routerLabel.append(document.createTextNode(' Automatically upgrade routers to '));
+  routerLabel.append(document.createTextNode(' Automatically maintain routers — upgrade to '));
   const routerSelect = add(routerLabel, 'select');
   routerSelect.id = rootId + '-router-target';
   routerSelect.style.maxWidth = '100%';
@@ -1329,6 +1462,36 @@
     linkSweep = undefined;
     runAutomationCycle();
   });
+
+  const dashboardLabels = [];
+  for (const [heading, nodes, enabled] of [
+    ['💰 Budget', [profitStatus]],
+    ['🏙️ PoPs', [automationStatus], () => autoBuy.checked],
+    ['🔗 Links', [linkStatus, linkActivity], () => autoBuy.checked],
+    ['🛡️ Resilience', [resilienceStatus], () => autoBuy.checked],
+    ['🖧 Routers', [routerStatus], () => routerEnable.checked],
+    ['🌐 Broadband', [broadbandStatus], () => broadbandEnable.checked],
+    ['💡 Optics', [opticsStatus, opticsActivity], () => opticsEnable.checked],
+    ['🤝 Internet IX', [exchangeStatus, exchangePeeringStatus], () => autoBuy.checked],
+  ]) {
+    const section = add(statusBoard, 'div');
+    section.className = 'herder-status-row';
+    section.style.display = 'grid';
+    section.style.gridTemplateColumns = 'minmax(100px, 170px) minmax(0, 1fr)';
+    section.style.gap = '8px';
+    section.style.borderBottom = '1px solid #493864';
+    const title = add(section, 'strong', heading);
+    if (enabled) dashboardLabels.push({ title, heading, enabled });
+    const messages = add(section, 'div');
+    messages.style.overflowWrap = 'anywhere';
+    for (const node of nodes) { node.style.margin = '0 0 6px'; messages.append(node); }
+  }
+  function updateDashboardLabels() {
+    for (const { title, heading, enabled } of dashboardLabels) title.textContent = `${heading} · ${enabled() ? 'On' : 'Off'}`;
+  }
+  updateDashboardLabels();
+  routerStatus.textContent = 'Off — enable router maintenance for upgrades and port headroom.';
+  exchangeStatus.textContent = 'Off — enable PoP automation to maintain Internet IX connections.';
 
   let catalogue;
   function redraw() {

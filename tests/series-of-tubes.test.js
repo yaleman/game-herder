@@ -496,7 +496,7 @@ test('IX never spends the reserve or delays an affordable PoP', () => {
   assert.deepEqual(app.purchases, ['alpha']);
   assert.deepEqual(app.exchanges, []);
   assert.equal(app.context.S.cash, 74999);
-  assert.match(app.control('automation').textContent, /IX skipped/);
+  assert.match(app.control('automation').textContent, /IX waiting/);
 });
 
 test('existing exchanges and China sites are ineligible for founding', () => {
@@ -1335,7 +1335,8 @@ test('link scan reports distinct existing, sea, forbidden and cash blockers with
   assert.match(message, /checked \d+\/8/);
   assert.match(message, /already-linked pairs/);
   assert.match(message, /sea routes/);
-  assert.match(message, /forbidden by the game/);
+  // Forbidden peers may fall outside the shortlist once useful owned routes rank first.
+  assert.equal(app.fibreOrders.some(link => link.b === 'n2'), false);
   assert.match(message, /waiting for cash/);
   assert.match(message, /Cheapest waiting route:.*need \$[\d,]+ cash including the reserve/);
   assert.equal(app.fibreOrders.length, 0);
@@ -2064,4 +2065,135 @@ test('exhausted sites below target upgrade first and failed router additions sto
   app.tick();
   assert.equal(app.control('router-enable').checked,false);
   assert.match(app.control('router-status').textContent,/stopped/);
+});
+
+
+test('resilience sweep repairs all existing sites one action per tick before expansion', () => {
+  const app = setup({resilience:true,cash:1e7,owned:['small','alpha']});
+  app.tick();assert.equal(app.upgrades.length,0);
+  app.enable();
+  assert.deepEqual(app.upgrades,[{city:'small',generator:true}]);
+  assert.equal(app.purchases.length,0);
+  app.tick();assert.deepEqual(app.upgrades[1],{city:'alpha',generator:true});
+  app.tick();assert.deepEqual(app.upgrades[2],{city:'small',metro:true});
+  app.tick();assert.deepEqual(app.upgrades[3],{city:'alpha',metro:true});
+  assert.equal(app.purchases.length,0);
+  app.tick();assert.deepEqual(app.purchases,['zulu']);
+  assert.ok(app.context.S.pops.zulu.gen && app.context.S.pops.zulu.site2);
+});
+
+test('resilience waits with an exact quote and honours profit, manual work and network changes', () => {
+  const app = setup({resilience:true,cash:61999,owned:['small']});
+  app.enable();
+  assert.equal(app.upgrades.length,0);
+  assert.match(app.control('resilience-status').textContent,/Generator.*\$62,000.*short \$1/);
+  assert.equal(app.purchases.length,0);
+  app.context.S.cash=1e7;
+  app.context.R.revMo=0;app.tick();assert.equal(app.upgrades.length,0);
+  assert.match(app.control('resilience-status').textContent,/positive monthly profit/);
+  app.context.R.revMo=20000;app.context.UI.pending={a:'manual'};
+  app.tick();assert.equal(app.upgrades.length,0);
+  assert.match(app.control('resilience-status').textContent,/manual build/);
+  app.context.UI.pending=null;app.context.S={...app.context.S};
+  app.tick();assert.equal(app.upgrades.length,0);
+  assert.equal(app.control('auto-buy').checked,false);
+});
+
+test('resilience skips complete sites and disables automation on a failed action', () => {
+  const app = setup({resilience:true,cash:1e7,owned:['small','alpha']});
+  Object.assign(app.context.S.pops.small,{gen:true,site2:true});
+  app.context.ACT.addGen=()=>{};
+  app.enable();assert.equal(app.control('auto-buy').checked,false);
+  assert.match(app.control('resilience-status').textContent,/stopped/);
+  assert.equal(app.purchases.length,0);
+});
+
+test('router headroom grows below two free ports, but not at two or with unknown telemetry', () => {
+  for (const free of [2,1,0.25,NaN]) {
+    const app = setup({routers:true,cash:1e7,owned:['small']});
+    Object.assign(app.context.S.pops.small,{rgen:2});
+    app.context.portsUsed=()=>16-free;
+    enableRouters(app);app.tick();
+    assert.equal(app.context.S.pops.small.routers,free<2?2:undefined);
+  }
+});
+
+test('80-percent forwarding congestion takes upgrade priority while stale or missing metrics do not', () => {
+  for (const stale of [false,true]) {
+    const app = setup({routers:true,cash:1e7,owned:['small','alpha']});
+    app.context.S.pops.small.usedPorts=1;
+    app.context.S.pops.alpha.usedPorts=16;
+    app.context.R.nodeLoad={small:800,alpha:100};
+    app.context.R.nodeCap={small:1000,alpha:1000};
+    if(stale) app.context.RW={job:{},off:false};
+    enableRouters(app);app.tick();
+    assert.equal(app.routerUpgrades[0].city,stale?'alpha':'small');
+    if(!stale) assert.match(app.control('router-status').textContent,/Congestion priority: 80.0%/);
+  }
+});
+
+test('router blockers show the next action, full price and exact cash shortfall', () => {
+  const app = setup({routers:true,cash:139999,owned:['small']});
+  enableRouters(app);app.tick();
+  assert.match(app.control('router-status').textContent,/Next: upgrade Small.*\$140,000.*\$90,000 price.*\$50,000 reserve.*short \$1/);
+});
+
+test('link ranking joins an owned network beyond the five nearest cities before creating a new destination', () => {
+  const app = fibreSetup({owned:['origin','n1','n7'],saved:{linkBeforeExpansion:false}});
+  app.context.S.links.push({id:'existing',a:'origin',b:'n1',kind:'df',sub:false});
+  app.enable();
+  assert.equal(app.fibreOrders[0].a,'origin');
+  assert.equal(app.fibreOrders[0].b,'n7');
+});
+
+test('link ranking closes an owned-network bridge before linking a nearer unowned city', () => {
+  const app = fibreSetup({owned:['origin','n1','n7'],saved:{linkBeforeExpansion:false}});
+  app.context.S.links.push({id:'one',a:'origin',b:'n1',kind:'df',sub:false},
+    {id:'two',a:'n1',b:'n7',kind:'df',sub:false,ready:999});
+  app.enable();
+  assert.equal(app.fibreOrders[0].a,'origin');
+  assert.equal(app.fibreOrders[0].b,'n7');
+});
+
+test('wide status dashboard groups emoji-labelled live statuses without changing automation switches', () => {
+  const app = setup();
+  const board = app.control('status-board');
+  assert.equal(board.children.length,8);
+  assert.match(board.children.map(section=>section.children[0].textContent).join(' '),/💰 Budget.*🔗 Links.*🛡️ Resilience.*🌐 Broadband/);
+  assert.equal(board.children[2].children[1].children[0],app.control('link-status'));
+  assert.equal(app.control('router-enable').checked,false);
+  assert.equal(app.control('auto-buy').checked,false);
+});
+
+
+test('resilient cycles keep distance order instead of inventing a bridge repair', () => {
+  const app = fibreSetup({owned:['origin','n1','n6','n7'],saved:{linkBeforeExpansion:false,connectionTarget:3}});
+  for (const [a,b] of [['origin','n1'],['n1','n6'],['n6','n7'],['n7','origin']]) {
+    app.context.S.links.push({id:a+b,a,b,kind:'df',sub:false});
+  }
+  app.enable();assert.equal(app.fibreOrders[0].a,'origin');assert.equal(app.fibreOrders[0].b,'n2');
+});
+
+test('disconnected owned peers take priority over an available bridge-closing route', () => {
+  const app = fibreSetup({owned:['origin','n1','n2','n7'],saved:{linkBeforeExpansion:false}});
+  app.context.S.links.push({id:'a',a:'origin',b:'n1',kind:'df',sub:false},
+    {id:'b',a:'n1',b:'n2',kind:'df',sub:false});
+  app.enable();assert.equal(app.fibreOrders[0].b,'n7');
+});
+
+test('same-capacity routers with stronger port classes also receive port headroom', () => {
+  const app = setup({routers:true,cash:1e8,owned:['small'],saved:{routerTarget:3}});
+  Object.assign(app.context.S.pops.small,{rgen:6,usedPorts:15});
+  enableRouters(app);app.tick();
+  assert.equal(app.context.S.pops.small.routers,2);
+  assert.equal(app.context.S.pops.small.rgen,6);
+});
+
+
+test('link batches recompute topology so separate disconnected groups are joined first', () => {
+  const app = fibreSetup({owned:['origin','n1','n2','n6','n7'],saved:{linkBeforeExpansion:false,connectionTarget:2}});
+  app.context.S.links.push({id:'one',a:'n1',b:'n2',kind:'df',sub:false},
+    {id:'two',a:'n6',b:'n7',kind:'df',sub:false});
+  app.enable();
+  assert.deepEqual(app.fibreOrders.slice(0,2).map(link=>link.b),['n1','n6']);
 });

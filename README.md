@@ -50,12 +50,21 @@ its standard router configuration and normal save behavior.
   After buying a PoP and its configured standard routers, Herder attempts a
   generator and a second metro site, then the nearby-link cycle, then IXs. Cash reserve and
   profitability are checked again before each purchase, using updated financials.
-  Only affordable upgrades are installed; skipped generators and second sites
-  are not retried later.
+  A recurring resilience sweep also checks every existing owned PoP, installing
+  missing generators first across the network, then second metro sites. It performs
+  one resilience action per tick after the link pass and before expansion/IX work,
+  and retries missing hardware later. Its next action, price and blocker are shown
+  in the Resilience status. This uses the PoP automation checkbox and the same
+  reserve, profitability, manual-dialog and network-change guards.
   The game's rules exclude IX founding at sites with an existing exchange and
   at China sites. Broadband, transit, and licences still need to be arranged separately.
 - For each newly selected PoP, Herder shortlists the nearest buildable cities
-  by the game's geographic distance, then orders missing land dark-fibre routes
+  by network benefit first, then the game's geographic distance. Buildable owned
+  peers in a disconnected land-network component rank first; peers that create
+  an alternative path around a bridge (a single-link dependency) rank next.
+  Remaining cities use distance order. Pending physical links count when planning
+  topology, so the same repair is not repeated during construction. The planner
+  then orders missing land dark-fibre routes
   toward the configured target. The shortlist contains at least five candidates,
   expanding to the target size for settings above five. It skips sea routes, routes the game
   forbids, and already linked pairs. It never searches beyond that shortlist to fill
@@ -73,7 +82,7 @@ its standard router configuration and normal save behavior.
   sites before new expansion or IX spending, and repeats the scan each second.
   A site needs the configured number of distinct land-fibre neighbours; links in either
   direction and links under construction count. Parallel links to one city count
-  as one neighbour. The same nearest-city shortlist and duplicate checks apply.
+  as one neighbour. The same topology-aware shortlist and duplicate checks apply.
   Unaffordable or blocked routes are revisited on later passes.
 - Existing-site repair runs in bounded batches of up to five link orders and
   twenty underlinked site checks per tick. A scan continues across ticks before
@@ -114,7 +123,7 @@ batch stops and reports how many completed; review the game before retrying.
 
 ### Progressive router upgrades
 
-Choose a model in **Automatically upgrade routers to**, then tick its checkbox.
+Choose a model in **Automatically maintain routers — upgrade to**, then tick its checkbox.
 The dropdown includes the game's full router catalogue, including Chonk 800 and
 The Router at the End of the Universe. The initial target is Chonk 800. The model
 selection is saved; automatic router purchases start off on reload and turn off
@@ -125,19 +134,22 @@ Herder upgrades one eligible PoP per second directly to the selected model,
 replacing all routers at that site together. Sites with the fewest available
 router ports are upgraded first, using the game's current port capacity minus
 ports used, recalculated every tick. Ties use city ID; unavailable port counts
-come last. Blocked sites are skipped so other eligible sites can progress. It uses the game's full replacement
+come last. Sites at **80% or higher forwarding utilisation** take priority over
+non-congested sites, using the game's `R.nodeLoad / R.nodeCap` readings. Missing
+or stale routing measurements do not trigger congestion priority. The selected
+model remains the upgrade ceiling. Blocked sites are skipped so other eligible sites can progress. It uses the game's full replacement
 quote, including router count and trade-in, and respects the cash reserve and
 built-in profitability rule. Routers already at or above the selected forwarding
 capacity are left alone, and port/line classes cannot be reduced. It skips
 incompatible sites and the game's same-day replacement cooldown, and waits for
 locked targets rather than buying intermediate models. Blocked sites are revisited.
 
-When a site has reached the selected model (or a strictly stronger compatible
-model) and has zero or fewer free ports, this same checkbox adds one router
+When a site has reached the selected model (or a model with at least the same forwarding and port capabilities) and has **fewer than two free ports**, this same checkbox adds one router
 instead. It keeps the site's current model, respects the game's router limit,
 and uses the native full quote including extra chassis/cage costs. Sites below
 target upgrade first. Unknown port counts do not trigger router additions.
-At most one router purchase or whole-site upgrade occurs per tick; reserve,
+This leaves headroom before ports are exhausted. At most one router purchase
+or whole-site upgrade occurs per tick; reserve,
 positive profit, manual-dialog and network-change checks apply to both.
 
 Replacement uses the normal game action and preserves your open site and tab.
@@ -147,6 +159,15 @@ this checkbox and reports the failure. Manual dialogs pause router purchases.
 
 
 ### Reading link progress
+
+The responsive panel can use up to **900px** of horizontal space and shrinks to
+fit smaller screens. An emoji-labelled status board groups Budget, PoPs, Links,
+Resilience, Routers, Broadband, Optics and Internet IX, with per-feature On/Off
+labels. Existing live status nodes and last-action messages are shown together.
+Router and resilience waits identify the next action, full price, reserve,
+required total cash and shortfall, or the relevant cooldown, unlock, port or
+router-limit blocker. Expansion and IX statuses explicitly say when they are
+queued behind link or resilience work.
 
 The panel shows monthly profit and whether its built-in spending guard is paused.
 The land-link status identifies when automation is off, when the target is met,
