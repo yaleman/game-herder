@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.2.23
+// @version      0.2.24
 // @description  Manage PoPs, links and network hardware with optional automation and a cash reserve.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
@@ -802,6 +802,14 @@
   function initialOpticalPlan(link) {
     const current = link.regen || 0;
     const preferred = new Set(availablePreferredOptics().map(([optic]) => optic));
+    // Restore service using the best affordable optic installable right now.
+    // A dark route must not wait for flagship-compatible routers or reach work.
+    const installable = (optic, _specification, _mode, proposed) =>
+      proposed.regen === current && !chWhy(link, optic) && opticalPortsFit(link, optic) &&
+      canSpendAutomatically(chCost(link, optic));
+    const restoration = bestOpticalPlan(link, false, (optic, ...args) => preferred.has(optic) && installable(optic, ...args)) ||
+      bestOpticalPlan(link, false, installable);
+    if (restoration) return restoration;
     const readyNow = (optic, _specification, _mode, proposed) => proposed.regen === current && preferred.has(optic);
     // Light a completed dark route at an attainable rate before optimising it.
     // The preferred module can run below its nominal rate without buying a
@@ -844,7 +852,8 @@
     if (kind === OpticalAction.Add) {
       const target = availablePreferredOptics()[0]?.[1].g;
       if (!target || !techOk('opt', optic, OPT[optic]?.lvl)) return false;
-      if (OPT[optic].g < target && !spareOpticAvailable(optic) && !smallerOpticPurchaseAllowed(link)) return false;
+      const restoring = !(link.ch || []).some(value => optG(value, link) > 0);
+      if (!restoring && OPT[optic].g < target && !spareOpticAvailable(optic) && !smallerOpticPurchaseAllowed(link)) return false;
     }
     if (kind !== OpticalAction.Remove && !canSpendAutomatically(cost)) return false;
     const previousCount = (link.ch || []).filter(value => value === optic).length;
@@ -966,7 +975,7 @@
       if (!canSpendAutomatically(cost)) return { changed: false, message: `${name}: next: add ${OPT[best.optic].n} — ${spendingExplanation(cost)}.` };
       const fromSpare = spareOpticAvailable(best.optic);
       return { changed: executeOpticalAction(OpticalAction.Add, link, best.optic, cost,
-        `${dark ? 'lit previously dark fibre: ' : ''}added ${OPT[best.optic].n} at ${speed}G${fromSpare ? ' from spares' : OPT[best.optic].g < (availablePreferredOptics()[0]?.[1].g || 0) ? '; regeneration at maximum, full-rate target out of reach' : ''}; slow optics will be removed when safe`), message: dark ? `${name}: lit previously dark fibre with ${OPT[best.optic].n} at ${speed}G; further upgrades follow.` : `${name}: added fastest compatible optic.` };
+        `${dark ? 'lit previously dark fibre: ' : ''}added ${OPT[best.optic].n} at ${speed}G${fromSpare ? ' from spares' : OPT[best.optic].g < (availablePreferredOptics()[0]?.[1].g || 0) ? dark ? '; restored service using current hardware' : '; regeneration at maximum, full-rate target out of reach' : ''}; slow optics will be removed when safe`), message: dark ? `${name}: lit previously dark fibre with ${OPT[best.optic].n} at ${speed}G; further upgrades follow.` : `${name}: added fastest compatible optic.` };
     }
     return { changed: false, message: measured ? `${name}: ${(utilisation * 100).toFixed(1)}% used; fastest optics installed; no safe reduction needed.` :
       `${name}: waiting for a traffic measurement before resizing optics.` };

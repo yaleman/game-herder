@@ -264,9 +264,10 @@ repairs and routine upgrades on already-lit links. Missing channel arrays and
 links whose installed optics cannot currently reach are also recognised as dark.
 An initial optic does not require a traffic measurement. The preferred unlocked
 module is installed as soon as it can operate, even at a reduced rate, before
-further regeneration toward full speed. If necessary, add only enough initial
-regeneration to make that first optic reachable. Smaller modules remain subject
-to the spare-only/maximum-regeneration purchase rule. Status reports explicitly
+further regeneration toward full speed. If it cannot be installed now, buy the
+fastest affordable compatible optic to restore service using current hardware.
+If none can operate yet, prepare the reach or line system needed to light it.
+Working links retain the spare-only/maximum-regeneration purchase rule for smaller modules. Status reports explicitly
 identify previously dark fibres being lit and count outstanding dark links.
 If a completed dark link is blocked by funds, ports or prerequisites, other
 optical upgrades wait too. Routes still under construction allow repairs on
@@ -297,14 +298,17 @@ and regeneration preserve the cash reserve. Removed optics go into spares.
   demos. This is **3.2T at full rate when unlocked**; before then it can be 1.6T,
   800G or 400G. Recheck availability each scan so new unlocks automatically become
   the target. Prepare an unlocked line system and enough terrestrial regeneration
-  for the target's full rate. Router-class or price blockers do not justify buying
-  below that unlocked target. The status identifies the available target and the
+  for the target's full rate. On working links, router-class or price blockers do not justify buying
+  below that unlocked target. Completed unlit links instead buy an affordable,
+  unlocked optic that fits their current routers, free ports, line system and
+  reach, then upgrade later. Reserve and positive-profit requirements still apply.
+  The status identifies the available target and the
   game's installation blocker; completely locked optics cause no spending.
 - Compatible smaller modules **from spares** may be reused before regeneration
   is finished, including while waiting for routers compatible with the unlocked target.
   Reusing spares does not prevent subsequent reach upgrades. The native quote
   can still charge for regeneration hardware even when the module is a spare.
-- Buy a module below the unlocked target only when the target's full rate is physically unreachable
+- On working links, buy a module below the unlocked target only when the target's full rate is physically unreachable
   even with maximum supported regeneration, and terrestrial regeneration is
   already at that maximum. Then choose the best achievable rate, breaking ties
   by fewer line-system upgrades and lower price. Subsea links have no supported
