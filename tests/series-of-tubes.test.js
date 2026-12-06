@@ -2688,3 +2688,42 @@ test('Tier 1 retains full funding, profit and manual-work requirements while YOL
   app.context.UI.pending=null;app.tick();assert.equal(app.broadbandLaunches.length,2);
   app.control('broadband-access').change('yolo');app.tick();assert.equal(app.broadbandLaunches.length,3);
 });
+
+
+test('router and optics buttons arm directly even when synthetic change events are unavailable', () => {
+  const app=setup({routers:true,optics:true,cash:0,owned:['small','alpha']});
+  app.context.Event=class {constructor(){throw new Error('Synthetic events rejected across userscript realms');}};
+  for(const id of ['router-enable','optics-enable']) {
+    const button=app.control('toggle-'+id);
+    button.dispatchEvent=()=>{throw new Error('DOM change dispatch blocked');};
+    button.listeners.click();
+    assert.equal(button.checked,true,id);assert.match(button.className,/herder-on/);
+  }
+  app.tick();
+  assert.equal(app.control('router-enable').checked,true);
+  assert.equal(app.control('optics-enable').checked,true);
+  for(const id of ['router-enable','optics-enable']) {
+    app.control('toggle-'+id).listeners.click();
+    assert.equal(app.control(id).checked,false);
+  }
+});
+
+test('new optics API receives the actual link when calculating endpoint port requirements', () => {
+  const app=opticalSetup();
+  const seen=[];
+  app.context.chPorts=(optic,city,generation,link)=>{seen.push({city,link});return link?2:1;};
+  app.context.S.pops.small.maxPorts=1;
+  enableOptics(app);app.tick();
+  assert.equal(app.opticalActions.length,0);
+  assert.ok(seen.some(entry=>entry.city==='small'&&entry.link===app.fibre));
+  assert.equal(app.control('optics-enable').checked,true);
+});
+
+test('new native fullness predicate prevents lighting extra fibre merely because the old channel count is full', () => {
+  const app=opticalSetup({link:{ch:['ultra'],maxChannels:128,own:true,sys:'cl',sold:127},load:2500});
+  opticalExpansion(app);app.context.dfFull=()=>false;
+  app.context.chWhy=()=>''; // New spectrum model permits the channel despite the legacy slot count.
+  enableOptics(app);app.tick();
+  assert.equal(app.fibre.pairs,undefined);
+  assert.deepEqual(app.fibre.ch,['ultra','ultra']);
+});

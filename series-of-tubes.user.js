@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.2.20
+// @version      0.2.21
 // @description  Manage PoPs, links and network hardware with optional automation and a cash reserve.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
@@ -600,9 +600,9 @@
       }
       routerStatus.textContent = below || full ? `${below} sites below ${model.n}; ${full} sites at/above target with fewer than two free ports. ${blockers.slice(0, 3).join('; ')}.` :
         'No routers below the selected target or sites needing port headroom.';
-    } catch (_) {
+    } catch (error) {
       routerEnable.checked = false;
-      routerStatus.textContent = 'Router upgrades stopped: purchase or quote failed. Review the game before enabling again.';
+      routerStatus.textContent = `Router upgrades stopped: ${error?.message || 'purchase or quote failed'}. Review the game before enabling again.`;
     }
   }
 
@@ -835,7 +835,7 @@
   function opticalPortsFit(link, optic) {
     return [link.a, link.b].every(city => {
       if (!S.pops[city]) return false;
-      const required = chPorts(optic, city), used = portsUsed(city), maximum = portsMax(city);
+      const required = chPorts(optic, city, undefined, link), used = portsUsed(city), maximum = portsMax(city);
       return [required, used, maximum].every(Number.isFinite) && required >= 0 && used + required <= maximum + 1e-9;
     });
   }
@@ -918,8 +918,9 @@
     }
     const needsCapacity = !channels.length || capacity <= 0 || channels.some(optic => optG(optic, link) < best.speed) ||
       (measured && utilisation > 0.65);
-    if (needsCapacity && typeof chMax === 'function' && typeof soldSlots === 'function' &&
-        channels.length + soldSlots(link) >= chMax(link)) {
+    const full = typeof dfFull === 'function' ? dfFull(link) :
+      typeof chMax === 'function' && typeof soldSlots === 'function' && channels.length + soldSlots(link) >= chMax(link);
+    if (needsCapacity && full) {
       const next = typeof sysNext === 'function' ? sysNext(link) : null;
       if (next && typeof DF_SYS !== 'undefined' && techOk('sys', next, DF_SYS[next].lvl) &&
           typeof ACT.upSys === 'function' && typeof sysUpCost === 'function') {
@@ -1029,12 +1030,12 @@
       opticsStatus.textContent = pending.size ? `${dark.length} dark/unlit links; ${urgent.length} other links need capacity work. ${blocker}` :
         `${completed.length ? `Checked ${completed.length} completed dark-fibre links. ${last}` : 'No completed links need capacity repairs.'} ${constructionNote}`;
       return pending.size ? CapacityScan.Pending : CapacityScan.Ready;
-    } catch (_) {
+    } catch (error) {
       opticsEnable.checked = false;
       autoBuy.checked = autoLinks.checked = resilienceEnable.checked = exchangeEnable.checked = false;
       automationError = 'Site automation paused after an optical change or quote failed. Review the game before re-enabling.';
       automationStatus.textContent = automationError;
-      opticsStatus.textContent = 'Optics monitor stopped: optical change or quote failed. Site automation is paused; review the game before enabling again.';
+      opticsStatus.textContent = `Optics monitor stopped: ${error?.message || 'optical change or quote failed'}. Site automation is paused; review the game before enabling again.`;
       return CapacityScan.Failed;
     }
   }
@@ -1444,6 +1445,13 @@
     linkSweep = undefined;
     saveSettings();
   });
+  const automationHandlers = new Map();
+  function bindAutomationToggle(control, handler) {
+    automationHandlers.set(control, handler);
+    // Keep change notifications usable by existing integrations, but clicks call
+    // the handler directly: synthetic DOM events can cross userscript realms.
+    control.addEventListener('change', handler);
+  }
   function automationButton(name) {
     const button = document.createElement('button');
     button.id = rootId + '-toggle-' + name;
@@ -1470,7 +1478,7 @@
   routerStatus.id = rootId + '-router-status';
   routerStatus.setAttribute('aria-live', 'polite');
   add(routerRow, 'small', ' Router replacements can briefly interrupt single-router sites.');
-  routerEnable.addEventListener('change', () => {
+  bindAutomationToggle(routerEnable, () => {
     routerGame = typeof S === 'undefined' ? undefined : S;
     routerStatus.textContent = routerEnable.checked ? 'Router upgrades enabled; checking on the next tick.' : 'Router upgrades disabled.';
   });
@@ -1497,7 +1505,7 @@
   const broadbandStatus = add(content, 'p', 'Broadband automation disabled. Temporary outages are ignored for transit access.');
   broadbandStatus.id = rootId + '-broadband-status';
   broadbandStatus.setAttribute('aria-live', 'polite');
-  broadbandEnable.addEventListener('change', () => {
+  bindAutomationToggle(broadbandEnable, () => {
     broadbandGame = typeof S === 'undefined' ? undefined : S;
     broadbandStatus.textContent = broadbandEnable.checked ? 'Broadband enabled; scanning on the next tick.' : 'Broadband automation disabled.';
   });
@@ -1513,7 +1521,7 @@
   opticsStatus.setAttribute('aria-live', 'polite');
   const opticsActivity = add(content, 'p', 'No optical changes this session.');
   opticsActivity.id = rootId + '-optics-activity';
-  opticsEnable.addEventListener('change', () => {
+  bindAutomationToggle(opticsEnable, () => {
     opticsGame = typeof S === 'undefined' ? undefined : S;
     opticsCursor = 0;
     opticsStatus.textContent = opticsEnable.checked ? 'Optics monitor enabled; scanning on the next tick.' : 'Optics monitor disabled.';
@@ -1562,7 +1570,7 @@
     if (!exchangeEnable.checked) exchangeStatus.textContent = 'Internet IX maintenance off.';
     runAutomationCycle();
   }
-  for (const control of [autoBuy, autoLinks, resilienceEnable, exchangeEnable]) control.addEventListener('change', () => siteAutomationChanged(control));
+  for (const control of [autoBuy, autoLinks, resilienceEnable, exchangeEnable]) bindAutomationToggle(control, () => siteAutomationChanged(control));
 
   const dashboardLabels = [];
   for (const [heading, nodes, control, configuration] of [
@@ -1590,7 +1598,7 @@
       title.addEventListener('click', () => {
         if (control.disabled) return;
         control.checked = !control.checked;
-        control.dispatchEvent(new Event('change', { bubbles: true }));
+        automationHandlers.get(control)();
         updateDashboardLabels();
       });
       for (const type of ['keydown', 'keyup', 'keypress']) title.addEventListener(type, event => event.stopPropagation());
