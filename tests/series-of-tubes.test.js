@@ -1878,6 +1878,35 @@ test('optics monitor waits for current routing results and site-level outages', 
   assert.equal(app.opticalActions.length, 0);
 });
 
+test('busy routing queues one scan and lights dark fibre immediately at native completion', () => {
+  const app=opticalSetup();
+  const callbacks=[];
+  app.context.RW={job:{}};
+  app.context.rwRouteOff=callback=>{callbacks.push(callback);return true;};
+  enableOptics(app);
+  for(let i=0;i<5;i++)app.tick();
+  assert.equal(callbacks.length,1);
+  assert.equal(app.opticalActions.length,0);
+  assert.match(app.control('optics-status').textContent,/scan queued/);
+  app.context.RW.job=null;
+  callbacks.shift()();
+  assert.deepEqual(app.fibre.ch,['ultra']);
+  assert.equal(app.control('optics-enable').checked,true);
+});
+
+test('queued routing scans respect disabling optics or loading another save', () => {
+  for(const change of ['disable','load']) {
+    const app=opticalSetup();let complete;
+    app.context.RW={job:{}};
+    app.context.rwRouteOff=callback=>{complete=callback;return true;};
+    enableOptics(app);app.tick();
+    if(change==='disable')app.control('optics-enable').checked=false;
+    else app.context.S={...app.context.S};
+    app.context.RW.job=null;complete();
+    assert.equal(app.opticalActions.length,0);
+  }
+});
+
 test('exactly 50% does not prune and unreachable full-speed optics use the best attainable rate', () => {
   const boundary = opticalSetup({ link:{ ch:['ultra','ultra'] },load:3200 });
   enableOptics(boundary); boundary.tick();

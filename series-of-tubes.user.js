@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.2.21
+// @version      0.2.22
 // @description  Manage PoPs, links and network hardware with optional automation and a cash reserve.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
@@ -966,6 +966,7 @@
   const CapacityScan = Object.freeze({ Ready: Symbol('Ready'), Pending: Symbol('Pending'), Disabled: Symbol('Disabled'), Failed: Symbol('Failed') });
   let opticsGame;
   let opticsCursor = 0;
+  let opticsRoutingGame;
   function checkOpticalLinks() {
     if (!opticsEnable.checked) return CapacityScan.Disabled;
     if (typeof S === 'undefined' || S !== opticsGame) {
@@ -977,7 +978,21 @@
     if (gameDialogOpen()) { opticsStatus.textContent = 'Optics monitor waiting for manual work to close.'; return CapacityScan.Pending; }
     if (!isProfitable()) { opticsStatus.textContent = 'Optics monitor waiting for positive monthly profit.'; return CapacityScan.Pending; }
     if (typeof RW !== 'undefined' && RW.job && !RW.job.off) {
-      opticsStatus.textContent = 'Optics monitor waiting for the current routing calculation.'; return CapacityScan.Pending;
+      // Polling can always land inside a routing job on a large, fast-running
+      // network. Use the native completion queue to get a safe turn between jobs.
+      if (typeof rwRouteOff === 'function' && opticsRoutingGame !== S) {
+        const game = S;
+        opticsRoutingGame = game;
+        const queued = rwRouteOff(() => {
+          if (opticsRoutingGame === game) opticsRoutingGame = undefined;
+          if (S === game && opticsEnable.checked) runAutomationCycle();
+        });
+        if (!queued && opticsRoutingGame === game) opticsRoutingGame = undefined;
+      }
+      opticsStatus.textContent = opticsRoutingGame === S ?
+        'Optics monitor waiting for the current routing calculation; scan queued when routing finishes.' :
+        'Optics monitor waiting for the current routing calculation.';
+      return CapacityScan.Pending;
     }
     if (typeof OPT === 'undefined' || typeof REGEN_MAX === 'undefined' || typeof REGEN_COST === 'undefined' ||
         typeof REGEN_CH === 'undefined' || typeof ACT === 'undefined' ||
