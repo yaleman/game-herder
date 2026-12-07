@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.2.27
+// @version      0.2.28
 // @description  Manage PoPs, links and network hardware with optional automation and a cash reserve.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
@@ -155,7 +155,7 @@
     if (!resilienceEnable.checked || typeof S === 'undefined' || S !== resilienceGame) { setStatus(resilienceStatus, 'Resilience maintenance off.'); return true; }
     const game = currentGame();
     if (game.error || game.mode === 'puzzle' || (typeof pzOn === 'function' && pzOn())) return true;
-    if (gameDialogOpen()) { setStatus(resilienceStatus, 'Waiting for the game dialog or manual build to close.', true); return false; }
+    if (gameDialogOpen()) { setStatus(resilienceStatus, 'Waiting for the game dialog or manual build to close.'); return false; }
     const upgrades = [
       { key: 'gen', name: 'Generator', cost: typeof GEN_COST === 'undefined' ? undefined : GEN_COST, action: ACT.addGen },
       { key: 'site2', name: 'Second metro site', cost: typeof SITE2_COST === 'undefined' ? undefined : SITE2_COST, action: ACT.addSite },
@@ -178,7 +178,7 @@
           upgrade.action, () => Boolean(S.pops[city.id]?.[upgrade.key])));
         return false;
       }
-      setStatus(resilienceStatus, waiting || 'All owned PoPs have a generator and second metro site.', Boolean(waiting));
+      setStatus(resilienceStatus, waiting || 'All owned PoPs have a generator and second metro site.');
       return !waiting;
     } catch (_) {
       autoBuy.checked = autoLinks.checked = resilienceEnable.checked = exchangeEnable.checked = false;
@@ -466,7 +466,7 @@
         if (!city) return orders === 0;
         setStatus(linkStatus, `Link existing PoPs before expansion: ${city.name}: ` +
           connectNearby(city.id, { limit: 1, existingLandOnly: true, deferExchanges: true,
-            onBuilt: () => { orders++; } }), orders === 0);
+            onBuilt: () => { orders++; } }));
         if (minimumLinkCandidates().some(candidate => candidate.id === city.id)) return false;
       }
       return false;
@@ -486,17 +486,17 @@
     const missing = cities.filter(city => landNeighbours(city.id).size < settings.connectionTarget).length;
     setStatus(linkStatus, `Land-link scan: ${missing} of ${cities.length} owned PoPs need links to ${settings.connectionTarget} distinct cities.`);
     // Startup performs this read-only check even before link buying is enabled.
-    if (!autoLinks.checked) { setStatus(linkStatus, linkStatus.textContent + (' Link buying is off; enable land-link maintenance to buy links.'), linkStatus.herderWarning); return true; }
-    if (!missing) { linkSweep = undefined; setStatus(linkStatus, linkStatus.textContent + (' Target met; no link orders needed.'), linkStatus.herderWarning); return true; }
+    if (!autoLinks.checked) { setStatus(linkStatus, linkStatus.textContent + (' Link buying is off; enable land-link maintenance to buy links.')); return true; }
+    if (!missing) { linkSweep = undefined; setStatus(linkStatus, linkStatus.textContent + (' Target met; no link orders needed.')); return true; }
     if (!landBuildingAvailable()) {
       setStatus(linkStatus, 'Land-link scan unavailable in this game version.', true);
       return true;
     }
     if (S.mode === 'puzzle' || (typeof pzOn === 'function' && pzOn())) return true;
-    if (glassLvl() < 2) { setStatus(linkStatus, 'Land fibre building is not unlocked yet.', true); return true; }
-    if (gameDialogOpen()) { setStatus(linkStatus, linkStatus.textContent + (' Waiting for manual work to close.'), linkStatus.herderWarning || (true)); return false; }
+    if (glassLvl() < 2) { setStatus(linkStatus, 'Land fibre building is not unlocked yet.'); return true; }
+    if (gameDialogOpen()) { setStatus(linkStatus, linkStatus.textContent + (' Waiting for manual work to close.')); return false; }
     if (!isProfitable()) {
-      setStatus(linkStatus, linkStatus.textContent + (' Waiting for positive monthly profit.'), linkStatus.herderWarning || (true));
+      setStatus(linkStatus, linkStatus.textContent + (' Waiting for positive monthly profit.'));
       return false;
     }
     try {
@@ -512,12 +512,12 @@
         attempted++;
         const message = connectNearby(city, { limit: 5 - orders,
           onBuilt: () => { orders++; linkSweep.orders++; }, onReport: report => linkSweep.report.merge(report), deferExchanges: true });
-        setStatus(linkStatus, `${city.toUpperCase()}: ${message}`, true);
+        setStatus(linkStatus, `${city.toUpperCase()}: ${message}`);
       }
-      setStatus(linkStatus, `Land-link scan: ${autoBuy.checked ? '' : 'Existing PoPs only. '}checked ${linkSweep.index}/${linkSweep.cities.length} owned PoPs; target ${settings.connectionTarget} neighbours per site; ${linkSweep.orders} links ordered this pass. ${linkSweep.report.describe()}`, Boolean(linkSweep.report.invalidQuote || linkSweep.report.cash || linkSweep.report.profit || linkSweep.report.manual || (S.fibTpl?.o && S.fibTpl.n)));
+      setStatus(linkStatus, `Land-link scan: ${autoBuy.checked ? '' : 'Existing PoPs only. '}checked ${linkSweep.index}/${linkSweep.cities.length} owned PoPs; target ${settings.connectionTarget} neighbours per site; ${linkSweep.orders} links ordered this pass. ${linkSweep.report.describe()}`);
       if (opticsEnable.checked && orders > 0) return false;
       if (linkSweep.index < linkSweep.cities.length) return false;
-      setStatus(linkStatus, linkStatus.textContent + (' Pass complete; checking again next cycle.'), linkStatus.herderWarning);
+      setStatus(linkStatus, linkStatus.textContent + (' Pass complete; checking again next cycle.'));
       linkSweep = undefined;
       return true;
     } catch (_) {
@@ -563,12 +563,12 @@
     if (typeof S === 'undefined' || S !== routerGame) {
       routerEnable.checked = false;
       routerGame = undefined;
-      setStatus(routerStatus, 'Router upgrades disabled: network changed.', true);
+      setStatus(routerStatus, 'Router upgrades disabled: network changed.');
       return;
     }
     const game = currentGame();
     if (game.error || game.mode === 'puzzle' || (typeof pzOn === 'function' && pzOn())) return;
-    if (gameDialogOpen()) { setStatus(routerStatus, 'Router upgrades waiting for manual work to close.', true); return; }
+    if (gameDialogOpen()) { setStatus(routerStatus, 'Router upgrades waiting for manual work to close.'); return; }
     if (typeof RG === 'undefined' || typeof techOk !== 'function' ||
         typeof modelFits !== 'function' || typeof swapCost !== 'function' ||
         typeof portsUsed !== 'function' || typeof portsMax !== 'function' ||
@@ -623,7 +623,7 @@
             if (S !== routerGame || S.pops[city.id]?.rgen !== target || S.cash < settings.reserve) {
               throw new Error('Router replacement did not complete as quoted.');
             }
-            setStatus(routerStatus, `Upgraded ${label(city)} to ${model.n} for ${money.format(cost)}. ${utilisation >= 0.8 ? `Congestion priority: ${(utilisation * 100).toFixed(1)}% forwarding utilisation. ` : ''}Prioritised by fewest free ports${Number.isFinite(free) ? ` (${free} before upgrade)` : ' (port count unavailable)'}.`, true);
+            setStatus(routerStatus, `Upgraded ${label(city)} to ${model.n} for ${money.format(cost)}. ${utilisation >= 0.8 ? `Congestion priority: ${(utilisation * 100).toFixed(1)}% forwarding utilisation. ` : ''}Prioritised by fewest free ports${Number.isFinite(free) ? ` (${free} before upgrade)` : ' (port count unavailable)'}.`);
             return;
           }
           blockers.push(fit ? `${label(city)}: ${fit}` : `Next: upgrade ${label(city)} to ${model.n} — ${spendingExplanation(cost)}`);
@@ -647,7 +647,7 @@
       }
       setStatus(routerStatus, below || full ? `${below} sites below ${model.n}; ${full} sites need port headroom. ${blockers.slice(0, 3).join('; ')}.` :
         !targetUnlocked ? `Waiting for ${model.n} to unlock; no sites need port headroom.` :
-        'No routers below the selected target or sites needing port headroom.', Boolean(below || full || !targetUnlocked));
+        'No routers below the selected target or sites needing port headroom.');
     } catch (error) {
       routerEnable.checked = false;
       setStatus(routerStatus, `Router upgrades stopped: ${error?.message || 'purchase or quote failed'}. Review the game before enabling again.`, true);
@@ -712,17 +712,17 @@
     if (typeof S === 'undefined' || S !== broadbandGame) {
       broadbandEnable.checked = false;
       broadbandGame = undefined;
-      setStatus(broadbandStatus, 'Broadband automation disabled: network changed.', true);
+      setStatus(broadbandStatus, 'Broadband automation disabled: network changed.');
       return;
     }
     const game = currentGame();
     if (game.error) { setStatus(broadbandStatus, game.error, true); return; }
     if (game.mode === 'puzzle' || (typeof pzOn === 'function' && pzOn()) ||
         (typeof hyper === 'function' && hyper())) {
-      setStatus(broadbandStatus, 'Broadband automation unavailable in this game mode.', true);
+      setStatus(broadbandStatus, 'Broadband automation unavailable in this game mode.');
       return;
     }
-    if (gameDialogOpen()) { setStatus(broadbandStatus, 'Broadband waiting for manual work to close.', true); return; }
+    if (gameDialogOpen()) { setStatus(broadbandStatus, 'Broadband waiting for manual work to close.'); return; }
     if (typeof ACT === 'undefined' || typeof ACT.launchBB !== 'function' ||
         typeof bbCost !== 'function' || typeof opsQuiet !== 'function' || typeof after !== 'function' ||
         (settings.broadbandAccess !== BroadbandAccess.Yolo && !Array.isArray(S.transit))) {
@@ -761,7 +761,7 @@
       const mode = tierOne && settings.broadbandAccess !== BroadbandAccess.Yolo ? 'Tier 1 connected-peer' : broadbandModes.find(entry => entry.value === settings.broadbandAccess).label;
       const summary = `${cities.length} owned PoPs without broadband; ${eligible} eligible in ${mode} mode. `;
       if (!eligible) {
-        setStatus(broadbandStatus, summary + (tierOne ? 'Waiting for a completed, lit link to another owned PoP; transit is not required at Tier 1.' : 'Waiting for qualifying transit access.'), true);
+        setStatus(broadbandStatus, summary + (tierOne ? 'Waiting for a completed, lit link to another owned PoP; transit is not required at Tier 1.' : 'Waiting for qualifying transit access.'));
         return;
       }
       const reasons = [];
@@ -773,7 +773,7 @@
       }
       if (S.cash <= 0) reasons.push('Cash balance must be above $0 to enable broadband');
       if (unavailableQuotes) reasons.push(`${unavailableQuotes} launch quotes unavailable`);
-      setStatus(broadbandStatus, summary + reasons.join('. ') + '.', true);
+      setStatus(broadbandStatus, summary + reasons.join('. ') + '.');
 
     } catch (_) {
       broadbandEnable.checked = false;
@@ -1038,12 +1038,12 @@
     if (!opticsEnable.checked) return CapacityScan.Disabled;
     if (typeof S === 'undefined' || S !== opticsGame) {
       opticsEnable.checked = false;
-      setStatus(opticsStatus, 'Optics monitor disabled: network changed.', true);
+      setStatus(opticsStatus, 'Optics monitor disabled: network changed.');
       return CapacityScan.Disabled;
     }
     if (currentGame().error || S.mode === 'puzzle' || (typeof pzOn === 'function' && pzOn())) return CapacityScan.Disabled;
-    if (gameDialogOpen()) { setStatus(opticsStatus, 'Optics monitor waiting for manual work to close.', true); return CapacityScan.Pending; }
-    if (!isProfitable()) { setStatus(opticsStatus, 'Optics monitor waiting for positive monthly profit.', true); return CapacityScan.Pending; }
+    if (gameDialogOpen()) { setStatus(opticsStatus, 'Optics monitor waiting for manual work to close.'); return CapacityScan.Pending; }
+    if (!isProfitable()) { setStatus(opticsStatus, 'Optics monitor waiting for positive monthly profit.'); return CapacityScan.Pending; }
     if (typeof RW !== 'undefined' && RW.job && !RW.job.off) {
       // Polling can always land inside a routing job on a large, fast-running
       // network. Use the native completion queue to get a safe turn between jobs.
@@ -1058,7 +1058,7 @@
       }
       setStatus(opticsStatus, opticsRoutingGame === S ?
         'Optics monitor waiting for the current routing calculation; scan queued when routing finishes.' :
-        'Optics monitor waiting for the current routing calculation.', true);
+        'Optics monitor waiting for the current routing calculation.');
       return CapacityScan.Pending;
     }
     if (typeof OPT === 'undefined' || typeof REGEN_MAX === 'undefined' || typeof REGEN_COST === 'undefined' ||
@@ -1126,7 +1126,7 @@
       }
       opticsCursor = (opticsCursor + 1) % links.length;
       setStatus(opticsStatus, pending.size ? `${dark.length} dark/unlit links; ${urgent.length} other links need capacity work. ${blocker}` :
-        `${completed.length ? `Checked ${completed.length} completed dark-fibre links. ${last}` : 'No completed links need capacity repairs.'} ${constructionNote}`, pending.size > 0);
+        `${completed.length ? `Checked ${completed.length} completed dark-fibre links. ${last}` : 'No completed links need capacity repairs.'} ${constructionNote}`);
       return pending.size ? CapacityScan.Pending : CapacityScan.Ready;
     } catch (error) {
       setStatus(opticsStatus, `Optics scan failed: ${error?.message || 'optical change or quote failed'}. Automation remains enabled; retrying next cycle. Expansion waits for capacity checks to pass.`, true);
@@ -1156,29 +1156,29 @@
       const capacity = checkOpticalLinks();
       if (capacity === CapacityScan.Pending || capacity === CapacityScan.Failed) {
         const queued = '⏳ Queued behind existing-link capacity repairs. See Optics for the current action or blocker.';
-        if (autoLinks.checked) setStatus(linkStatus, queued, true);
-        if (autoBuy.checked) setStatus(automationStatus, queued, true);
-        if (resilienceEnable.checked) setStatus(resilienceStatus, queued, true);
-        if (exchangeEnable.checked) setStatus(exchangeStatus, queued, true);
+        if (autoLinks.checked) setStatus(linkStatus, queued);
+        if (autoBuy.checked) setStatus(automationStatus, queued);
+        if (resilienceEnable.checked) setStatus(resilienceStatus, queued);
+        if (exchangeEnable.checked) setStatus(exchangeStatus, queued);
         return;
       }
       // Finish a complete existing-PoP link pass before expansion or IX spending.
       const linksComplete = checkMinimumConnectivity() && checkLinkMaintenance();
       if (!linksComplete) {
-        setStatus(automationStatus, autoBuy.checked ? '⏳ PoP expansion queued behind the existing-PoP link pass. See Links for the next route and blocker.' : automationError || 'PoP automation off.', autoBuy.checked || Boolean(automationError));
-        if (exchangeEnable.checked) setStatus(exchangeStatus, '⏳ IX work queued behind the existing-PoP link pass.', true);
-        if (resilienceEnable.checked) setStatus(resilienceStatus, '⏳ Resilience sweep queued behind the existing-PoP link pass.', true);
+        setStatus(automationStatus, autoBuy.checked ? '⏳ PoP expansion queued behind the existing-PoP link pass. See Links for the next route and blocker.' : automationError || 'PoP automation off.', Boolean(automationError));
+        if (exchangeEnable.checked) setStatus(exchangeStatus, '⏳ IX work queued behind the existing-PoP link pass.');
+        if (resilienceEnable.checked) setStatus(resilienceStatus, '⏳ Resilience sweep queued behind the existing-PoP link pass.');
         return;
       }
       if (!checkResilienceMaintenance()) {
-        if (autoBuy.checked || automationError) setStatus(automationStatus, automationError || '⏳ PoP expansion queued behind resilience maintenance. See Resilience for the next action and quote.', true);
-        if (exchangeEnable.checked) setStatus(exchangeStatus, '⏳ IX work queued behind resilience maintenance.', true);
+        if (autoBuy.checked || automationError) setStatus(automationStatus, automationError || '⏳ PoP expansion queued behind resilience maintenance. See Resilience for the next action and quote.', Boolean(automationError));
+        if (exchangeEnable.checked) setStatus(exchangeStatus, '⏳ IX work queued behind resilience maintenance.');
         return;
       }
       const existingLinks = typeof S === 'undefined' ? 0 : (S?.links?.length || 0);
       checkAutomation();
       if (opticsEnable.checked && typeof S !== 'undefined' && S?.links?.length > existingLinks) {
-        if (exchangeEnable.checked) setStatus(exchangeStatus, '⏳ IX work queued until the newly ordered link is ready and lit.', true);
+        if (exchangeEnable.checked) setStatus(exchangeStatus, '⏳ IX work queued until the newly ordered link is ready and lit.');
         return;
       }
       checkExchangeMaintenance();
@@ -1207,7 +1207,7 @@
     if (tier === undefined) return;
     // Only the city's main local Internet exchange, never the extra exchanges.
     if (!city.ix) {
-      setStatus(exchangeStatus, `${label(city)}: no main local Internet IX is available.`, true);
+      setStatus(exchangeStatus, `${label(city)}: no main local Internet IX is available.`);
       return;
     }
     const exchanges = [city.id];
@@ -1243,7 +1243,7 @@
     candidates.sort((a, b) => a.cost - b.cost || a.id.localeCompare(b.id));
     const next = candidates[0];
     if (!next || !canSpendAutomatically(next.cost)) {
-      setStatus(exchangeStatus, `${label(city)}: next ${PORT[tier].n} IX port — ${next ? spendingExplanation(next.cost) : 'waiting for router ports or an available negotiated quote'}.`, true);
+      setStatus(exchangeStatus, `${label(city)}: next ${PORT[tier].n} IX port — ${next ? spendingExplanation(next.cost) : 'waiting for router ports or an available negotiated quote'}.`);
       return;
     }
     performAutomaticAction(() => withBuildSettings(() => {
@@ -1336,15 +1336,15 @@
       setStatus(automationStatus, `Next: ${description}.`);
       if (!autoBuy.checked) return;
       if (gameDialogOpen()) {
-        setStatus(automationStatus, 'Waiting until the game dialog or manual build is closed.', true);
+        setStatus(automationStatus, 'Waiting until the game dialog or manual build is closed.');
         return;
       }
       if (!isProfitable()) {
-        setStatus(automationStatus, `Waiting for positive monthly profit (revenue minus costs): ${description}.`, true);
+        setStatus(automationStatus, `Waiting for positive monthly profit (revenue minus costs): ${description}.`);
         return;
       }
       if (!canSpendAutomatically(next.cost)) {
-        setStatus(automationStatus, `Waiting for funds: ${description}; available to spend ${money.format(Math.max(0, S.cash - settings.reserve))}.`, true);
+        setStatus(automationStatus, `Waiting for funds: ${description}; available to spend ${money.format(Math.max(0, S.cash - settings.reserve))}.`);
         return;
       }
       // The normal game action applies standard routers, refreshes the game and saves.
@@ -1375,7 +1375,7 @@
   function updateProfitStatus() {
     setStatus(profitStatus, typeof R !== 'undefined' && R && Number.isFinite(R.revMo) && Number.isFinite(R.costMo) ?
       `Monthly profit: ${money.format(R.revMo - R.costMo)}. Automated buying ${isProfitable() ? 'allowed' : 'paused until positive'}.` :
-      'Monthly profit unavailable. Automated buying paused.', !isProfitable());
+      'Monthly profit unavailable. Automated buying paused.');
   }
 
   function updateTransitControls() {
@@ -1383,7 +1383,7 @@
     cancelTransit.disabled = !available || S.transit.length === 0;
     setStatus(transitAvailability, !available ? 'Transit cancellation unavailable in this game version.' :
       S.transit.length === 0 ? 'No transit connections to cancel.' :
-      `${S.transit.length} transit connections. Confirmation required.`, !available);
+      `${S.transit.length} transit connections. Confirmation required.`, true);
   }
 
   function cancelAllTransit() {
@@ -1461,7 +1461,7 @@
       color: #191328 !important; background: #fff !important;
       border: 1px solid #a494c4 !important; border-radius: 4px; padding: 3px;
     }
-    #${rootId} .herder-warning { color: #ff6b6b !important; font-weight: 700 !important; }
+    #${rootId} .herder-error { color: #ff6b6b !important; font-weight: 700 !important; }
     @media (max-width: 600px) {
       #${rootId} .herder-status-row { grid-template-columns: minmax(0, 1fr) !important; gap: 2px !important; }
     }
@@ -1573,7 +1573,7 @@
   const routerStatus = add(content, 'p');
   routerStatus.id = rootId + '-router-status';
   routerStatus.setAttribute('aria-live', 'polite');
-  add(routerRow, 'small', ' Router replacements can briefly interrupt single-router sites.').className = 'herder-warning';
+  add(routerRow, 'small', ' Router replacements can briefly interrupt single-router sites.');
   bindAutomationToggle(routerEnable, () => {
     routerGame = typeof S === 'undefined' ? undefined : S;
     setStatus(routerStatus, routerEnable.checked ? 'Router upgrades enabled; checking on the next tick.' : 'Router upgrades disabled.');
@@ -1716,10 +1716,9 @@
     }
     for (const node of nodes) { node.style.margin = '0 0 6px'; messages.append(node); }
   }
-  function setStatus(node, message, warning = false) {
+  function setStatus(node, message, error = false) {
     node.textContent = message;
-    node.herderWarning = Boolean(warning);
-    node.className = warning ? 'herder-warning' : '';
+    node.className = error ? 'herder-error' : '';
   }
 
   function updateDashboardLabels() {
