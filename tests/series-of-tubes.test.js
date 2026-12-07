@@ -615,6 +615,89 @@ function fibreSetup(options = {}) {
   ], ...options, saved: { connectionTarget: 2, ...options.saved } });
 }
 
+function enableLinksOnly(app) {
+  app.control('auto-links').checked=true;
+  app.control('auto-links').listeners.change();
+}
+
+test('land orders succeed exactly at the reserve boundary and include newly created standard-router PoPs', () => {
+  const app=fibreSetup({cash:343000});
+  const popCost=app.context.newPopCost;
+  app.context.newPopCost=city=>popCost(city)+(city==='origin'?0:15000);
+  app.enable();
+  assert.equal(app.fibreOrders.length,1);
+  assert.equal(app.context.S.cash,50000);
+  assert.ok(app.context.S.pops.n1);
+  const short=fibreSetup({cash:217999,owned:['origin','n1']});
+  enableLinksOnly(short);
+  assert.equal(short.fibreOrders.length,0);assert.equal(short.context.S.cash,217999);
+});
+
+test('paid fibre templates are rejected without any transaction or template mutation', () => {
+  const app=fibreSetup({owned:['origin','n1']});
+  const template={sys:'cl',o:'optic',n:8,spares:true};app.context.S.fibTpl=template;
+  const before=JSON.stringify(app.context.S),view={...app.context.UI};
+  let calls=0;app.context.ACT.orderDf=()=>{calls++;};
+  enableLinksOnly(app);
+  assert.equal(calls,0);assert.equal(JSON.stringify(app.context.S),before);
+  assert.equal(app.context.S.fibTpl,template);assert.deepEqual(app.context.UI,view);
+  assert.match(app.control('link-status').textContent,/template.*additional charges/);
+});
+
+test('Real optics quotes owned amplifiers and system multipliers before spending', () => {
+  for(const enough of [false,true]) {
+    // 20k dig + 140k system + 12k owned amplifier * 2 huts = 184k.
+    const app=fibreSetup({cash:enough?234000:233999,owned:['origin','n1']});
+    Object.assign(app.context,{optRw:()=>true,ampUp:own=>own?12000:8000,sysHx:()=>2});
+    const order=app.context.ACT.orderDf;
+    app.context.ACT.orderDf=()=>{const old=app.context.AMP_COST;app.context.AMP_COST=24000;try{order();}finally{app.context.AMP_COST=old;}};
+    enableLinksOnly(app);
+    assert.equal(app.fibreOrders.length,enough?1:0);
+    assert.equal(app.context.S.cash,enough?50000:233999);
+  }
+});
+
+test('automatic links restore manual route controls and never charge straight or hollow-core modifiers', () => {
+  const app=fibreSetup({cash:218000,owned:['origin','n1']});
+  Object.assign(app.context.UI,{dfStr:true,dfHc:true});
+  app.context.dfDigX=(straight,hollow)=>(straight?3:1)*(hollow?2:1);
+  const order=app.context.ACT.orderDf;
+  app.context.ACT.orderDf=()=>{assert.equal(app.context.UI.dfStr,false);assert.equal(app.context.UI.dfHc,false);order();};
+  enableLinksOnly(app);
+  assert.equal(app.fibreOrders.length,1);assert.equal(app.context.S.cash,50000);
+  assert.equal(app.context.UI.dfStr,true);assert.equal(app.context.UI.dfHc,true);
+});
+
+test('last-moment cash, template and network changes abort orders before native mutation', () => {
+  for(const change of ['cash','template','network','quote']) {
+    const app=fibreSetup({cash:change==='network'?1e7:218000,owned:['origin','n1']});
+    const quiet=app.context.opsQuiet;let changed=false;
+    app.context.opsQuiet=action=>quiet(()=>{
+      if(!changed){changed=true;
+        if(change==='cash')app.context.S.cash=217999;
+        if(change==='template')app.context.S.fibTpl={o:'optic',n:3};
+        if(change==='network')app.context.S={...app.context.S};
+        if(change==='quote')app.context.sysCost=()=>999999;
+      }
+      return action();
+    });
+    let calls=0;app.context.ACT.orderDf=()=>{calls++;};
+    enableLinksOnly(app);
+    assert.equal(calls,0,change);assert.equal(app.context.S.links.length,0);
+    assert.deepEqual(Object.keys(app.context.S.pops),['origin','n1']);
+  }
+});
+
+test('unsupported Real optics pricing and nonfinite quotes do not mutate links or cash', () => {
+  for(const invalid of ['missing','nonfinite']) {
+    const app=fibreSetup({owned:['origin','n1']});
+    if(invalid==='missing')app.context.optRw=()=>true;
+    else app.context.sysCost=()=>NaN;
+    const before=JSON.stringify(app.context.S);enableLinksOnly(app);
+    assert.equal(app.fibreOrders.length,0);assert.equal(JSON.stringify(app.context.S),before);
+  }
+});
+
 test('shortlists five nearby cities and builds only two owned land links with best unlocked system', () => {
   const app = fibreSetup();
   app.enable();

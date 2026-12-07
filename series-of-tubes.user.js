@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.2.25
+// @version      0.2.26
 // @description  Manage PoPs, links and network hardware with optional automation and a cash reserve.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
@@ -215,7 +215,7 @@
 
   function withBuildSettings(action) {
     const previous = {};
-    for (const key of ['pending', 'lmode', 'dfSrc', 'dfSys', 'modalFrom']) {
+    for (const key of ['pending', 'lmode', 'dfSrc', 'dfSys', 'dfStr', 'dfHc', 'modalFrom']) {
       previous[key] = { present: Object.hasOwn(UI, key), value: UI[key] };
     }
     try { return action(); }
@@ -249,6 +249,30 @@
       typeof techOk === 'function' && typeof digCost === 'function' &&
       typeof sysCost === 'function' && typeof ampCount === 'function' &&
       typeof AMP_COST !== 'undefined';
+  }
+
+  function automaticLandQuote(a, b, system) {
+    // orderDf applies paid template optics after paying its base quote. Until
+    // those batch costs can be quoted atomically, refuse before any spending.
+    if (S.fibTpl?.o && S.fibTpl.n) return undefined;
+    if (!S.pops[a] || isSub(a, b) || !dfAllowed(a, b) ||
+        S.links.some(link => (link.a === a && link.b === b) || (link.a === b && link.b === a)) ||
+        !DF_SYS[system] || !techOk('sys', system, DF_SYS[system].lvl)) return undefined;
+    const remote = !Object.hasOwn(S.pops, b);
+    if (remote && typeof osOn === 'function' && osOn(b)) return undefined;
+    const realOptics = typeof optRw === 'function' && optRw();
+    if (realOptics && (typeof ampUp !== 'function' || typeof sysHx !== 'function')) return undefined;
+    const km = kmBetween(a, b);
+    if (!Number.isFinite(km) || km < 0 || (typeof sysSpanOk === 'function' && !sysSpanOk(system, km))) return undefined;
+    // Native owned-fibre price. Automated builds deliberately use ordinary
+    // routes, independent of the manual straight-route/hollow-core controls.
+    const digFactor = typeof dfDigX === 'function' ? dfDigX(false, false) : 1;
+    const components = [Math.round(digCost(km) * digFactor), sysCost(system),
+      ampCount(km) * (typeof ampUp === 'function' ? ampUp(true) : AMP_COST) *
+        (typeof sysHx === 'function' ? sysHx(system) : 1),
+      remote ? newPopCost(b) : 0];
+    if (components.some(cost => !Number.isFinite(cost) || cost < 0)) return undefined;
+    return components.reduce((total, value) => total + value, 0);
   }
 
   class LinkScanResults {
@@ -318,9 +342,11 @@
   }
 
   function connectNearby(city, { ownedOnly = !autoBuy.checked, limit = settings.connectionTarget, onBuilt = () => {}, onReport = () => {}, deferExchanges = false, existingLandOnly = false } = {}) {
+    const game = S;
     const needed = Math.min(limit, settings.connectionTarget - landNeighbours(city).size, opticsEnable.checked ? 1 : Infinity);
     if (needed <= 0) return `Already linked to at least ${settings.connectionTarget} distinct cities over land fibre.`;
     if (!landBuildingAvailable()) return 'Land fibre building unavailable in this game version.';
+    if (S.fibTpl?.o && S.fibTpl.n) return 'Automatic links paused: the saved fibre template installs optics with additional charges. Its total quote is unsupported; template left unchanged.';
     if (glassLvl() < 2) return 'Land fibre building is not unlocked yet.';
     const systems = Object.entries(DF_SYS).filter(([id, system]) =>
       Number.isFinite(system.max) && techOk('sys', id, system.lvl))
@@ -360,10 +386,8 @@
       // The native action also creates the destination PoP and applies standard routers.
       const remote = !Object.hasOwn(S.pops, destination);
       if (remote && (!autoBuy.checked || S !== automatedGame)) { report.forbidden++; continue; }
-      const components = [digCost(candidate.km), sysCost(system),
-        ampCount(candidate.km) * AMP_COST, remote ? newPopCost(destination) : 0];
-      if (components.some(cost => !Number.isFinite(cost) || cost < 0)) { report.invalidQuote++; continue; }
-      const cost = components.reduce((total, value) => total + value, 0);
+      let cost = automaticLandQuote(city, destination, system);
+      if (!Number.isFinite(cost)) { report.invalidQuote++; continue; }
       if (!canSpendAutomatically(cost)) {
         if (!isProfitable()) report.profit++;
         else {
@@ -374,13 +398,28 @@
         continue;
       }
       const existing = new Set(S.links.map(link => link.id));
+      let ordered = false;
       performAutomaticAction(() => withBuildSettings(() => {
+        // Refresh the entire transaction quote and all spend guards at the last
+        // possible moment, before the native action can create a PoP or link.
+        if (S !== game || !autoLinks.checked || S !== linksGame || gameDialogOpen() ||
+            (!Object.hasOwn(S.pops, destination) && (!autoBuy.checked || S !== automatedGame))) return;
+        const fresh = automaticLandQuote(city, destination, system);
+        if (!Number.isFinite(fresh) || !canSpendAutomatically(fresh)) return;
+        cost = fresh;
         UI.pending = { a: city, b: destination };
         UI.lmode = 'df';
         UI.dfSrc = 'build';
         UI.dfSys = system;
+        UI.dfStr = UI.dfHc = false;
         ACT.orderDf();
+        ordered = true;
       }));
+      if (!ordered) {
+        report.invalidQuote++;
+        if (S !== game || !autoLinks.checked) break;
+        continue;
+      }
       const link = S.links.find(l => !existing.has(l.id) && l.a === city && l.b === destination);
       if (!link || link.kind !== 'df' || !link.own || link.sub || link.sys !== system ||
           !Object.hasOwn(S.pops, destination) || S.cash < settings.reserve) {

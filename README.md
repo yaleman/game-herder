@@ -85,7 +85,14 @@ bills and prerequisite licences. Puzzle/Architect automation is unsupported.
 - Fibre is owned terrestrial construction using the highest-channel-count line
   system currently unlocked (C+L, ROADM, then Lite). The full quote includes
   digging, line system, amplifiers and any destination PoP/standard routers.
-  Cash and profit are rechecked for each order. Construction takes the game's
+  Amplifiers use the game's current owned-fibre price and line-system multiplier,
+  including Real optics. The full quote, cash, profit and network identity are
+  checked again immediately before ordering. Automated orders use ordinary routes;
+  manual straight-route and hollow-core selections are restored afterwards.
+  Saved templates that install optics currently pause automatic link buying,
+  because their additional batch charges are not supported by the reserve quote.
+  Herder leaves the saved template unchanged and reports the blocker.
+  Construction takes the game's
   normal lead time; optical channels are not installed automatically, so these
   routes still need lighting before carrying traffic.
 - The **first startup check** scans existing owned PoPs for missing land links.
