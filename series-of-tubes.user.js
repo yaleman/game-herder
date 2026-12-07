@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.2.28
+// @version      0.2.29
 // @description  Manage PoPs, links and network hardware with optional automation and a cash reserve.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
@@ -251,6 +251,11 @@
       typeof AMP_COST !== 'undefined';
   }
 
+  function landBuildKm(a, b) {
+    // 5.13 follows actual overland corridors; old games use direct distance.
+    return typeof landKm === 'function' ? landKm(a, b) : kmBetween(a, b);
+  }
+
   function automaticLandQuote(a, b, system) {
     // orderDf applies paid template optics after paying its base quote. Until
     // those batch costs can be quoted atomically, refuse before any spending.
@@ -262,7 +267,7 @@
     if (remote && typeof osOn === 'function' && osOn(b)) return undefined;
     const realOptics = typeof optRw === 'function' && optRw();
     if (realOptics && (typeof ampUp !== 'function' || typeof sysHx !== 'function')) return undefined;
-    const km = kmBetween(a, b);
+    const km = landBuildKm(a, b);
     if (!Number.isFinite(km) || km < 0 || (typeof sysSpanOk === 'function' && !sysSpanOk(system, km))) return undefined;
     // Native owned-fibre price. Automated builds deliberately use ordinary
     // routes, independent of the manual straight-route/hollow-core controls.
@@ -358,7 +363,7 @@
     const nearby = CITIES.filter(c => c.id !== city && cityOn(c.id) && (!ownedOnly || Object.hasOwn(S.pops, c.id)) &&
       (!cnCity(c.id) || cnOk()) && (!existingLandOnly ||
         (Object.hasOwn(S.pops, c.id) && !isSub(city, c.id) && dfAllowed(city, c.id) &&
-          !S.links.some(link => (link.a === city && link.b === c.id) || (link.b === city && link.a === c.id))))).map(c => ({ city: c, km: kmBetween(city, c.id) }));
+          !S.links.some(link => (link.a === city && link.b === c.id) || (link.b === city && link.a === c.id))))).map(c => ({ city: c, km: isSub(city, c.id) ? kmBetween(city, c.id) : landBuildKm(city, c.id) }));
     if (nearby.some(c => !Number.isFinite(c.km) || c.km < 0)) {
       return 'Nearby city distances unavailable.';
     }

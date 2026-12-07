@@ -137,7 +137,7 @@ function setup({ cash = 150000, saved, cities, mode = 'sandbox', fail = false, i
     context.AMP_COST = 8000;
     context.ACT.orderDf = () => {
       const { a, b } = context.UI.pending;
-      const km = context.kmBetween(a, b), sys = context.UI.dfSys;
+      const km = typeof context.landKm === 'function' ? context.landKm(a, b) : context.kmBetween(a, b), sys = context.UI.dfSys;
       fibreOrders.push({ a, b, sys, source: context.UI.dfSrc });
       const remote = !context.S.pops[b];
       context.S.cash -= context.digCost(km) + context.sysCost(sys) +
@@ -614,6 +614,37 @@ function fibreSetup(options = {}) {
       P: 10, reg: 'EU', cost: 10000, distance: (i + 1) * 100 })),
   ], ...options, saved: { connectionTarget: 2, ...options.saved } });
 }
+
+test('5.13 land detours are fully quoted before ordering at the reserve boundary', () => {
+  for(const enough of [false,true]) {
+    const app=fibreSetup({cash:enough?380000:379999,owned:['origin','n1']});
+    app.context.landKm=()=>1000;
+    enableLinksOnly(app);
+    assert.equal(app.fibreOrders.length,enough?1:0);
+    assert.equal(app.context.S.cash,enough?50000:379999);
+  }
+});
+
+test('5.13 nearest-land-route ranking uses corridor length instead of straight-line distance', () => {
+  const app=fibreSetup({owned:['origin','n1','n2'],saved:{connectionTarget:1}});
+  app.context.landKm=(_a,b)=>b==='n1'?1000:300;
+  enableLinksOnly(app);
+  assert.equal(app.fibreOrders[0].b,'n2');
+});
+
+test('5.13 missing corridors, closed borders and invalid land distances do not create links', () => {
+  for(const invalid of ['corridor','border','distance','span']) {
+    const app=fibreSetup({owned:['origin','n1']});
+    app.context.landKm=()=>invalid==='distance'?NaN:1000;
+    if(invalid==='corridor')app.context.isSub=()=>true;
+    if(invalid==='border')app.context.dfAllowed=()=>false;
+    if(invalid==='span')app.context.sysSpanOk=(_system,km)=>km<500;
+    const before=JSON.stringify(app.context.S);
+    enableLinksOnly(app);
+    assert.equal(app.fibreOrders.length,0,invalid);
+    assert.equal(JSON.stringify(app.context.S),before,invalid);
+  }
+});
 
 function enableLinksOnly(app) {
   app.control('auto-links').checked=true;

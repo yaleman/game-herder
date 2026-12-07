@@ -85,6 +85,10 @@ bills and prerequisite licences. Puzzle/Architect automation is unsupported.
 - Fibre is owned terrestrial construction using the highest-channel-count line
   system currently unlocked (C+L, ROADM, then Lite). The full quote includes
   digging, line system, amplifiers and any destination PoP/standard routers.
+  On game 5.13+, quotes and nearest-land-route ranking use the native overland
+  corridor length, including detours, rather than straight-line distance.
+  Native route eligibility rejects missing corridors and closed borders.
+  Older games retain direct-distance behaviour; existing links keep their saved lengths.
   Amplifiers use the game's current owned-fibre price and line-system multiplier,
   including Real optics. The full quote, cash, profit and network identity are
   checked again immediately before ordering. Automated orders use ordinary routes;
