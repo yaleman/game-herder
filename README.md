@@ -155,10 +155,14 @@ capacity are left alone, and port/line classes cannot be reduced. It skips
 incompatible sites and the game's same-day replacement cooldown, and waits for
 locked targets rather than buying intermediate models. Blocked sites are revisited.
 
-When a site has reached the selected model (or a model with at least the same forwarding and port capabilities) and has **fewer than two free ports**, this same toggle adds one router
-instead. It keeps the site's current model, respects the game's router limit,
-and uses the native full quote including extra chassis/cage costs. Sites below
-target upgrade first. Unknown port counts do not trigger router additions.
+When a site has **fewer than two free ports**, this same toggle adds one router.
+With optics enabled, headroom also covers a currently usable optic's full port
+requirement, which can exceed two ports. It keeps the site's current model,
+respects the game's router limit, and uses the native full quote including extra
+chassis/cage costs. Sites below target upgrade first when the replacement is
+possible and affordable. A locked target, incompatible replacement, replacement
+cooldown, or mixed model capabilities do not prevent current-model additions.
+Unknown port counts do not trigger router additions.
 This leaves headroom before ports are exhausted. At most one router purchase
 or whole-site upgrade occurs per tick; reserve,
 positive profit, manual-dialog and network-change checks apply to both.

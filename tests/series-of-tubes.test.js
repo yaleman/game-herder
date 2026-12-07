@@ -2069,8 +2069,8 @@ test('router upgrades prioritise the fewest free ports and recalculate before ea
 
 test('blocked low-port sites do not prevent eligible router upgrades elsewhere', () => {
   const app = setup({routers:true,cash:1e8,owned:['small','alpha','zulu']});
-  Object.assign(app.context.S.pops.small,{usedPorts:16,incompatible:true});
-  Object.assign(app.context.S.pops.alpha,{usedPorts:15,rupDay:app.context.S.day});
+  Object.assign(app.context.S.pops.small,{usedPorts:16,incompatible:true,routers:16});
+  Object.assign(app.context.S.pops.alpha,{usedPorts:15,rupDay:app.context.S.day,routers:16});
   Object.assign(app.context.S.pops.zulu,{usedPorts:14});
   enableRouters(app);app.tick();
   assert.equal(app.routerUpgrades[0].city,'zulu');
@@ -2102,6 +2102,47 @@ test('full sites at or above selected router target gain one router without chan
     assert.match(app.control('router-status').textContent,/Added router 7/);
     assert.equal(app.routerUpgrades.length,0);
   }
+});
+
+test('port-limited sites add current-model routers even when the selected target is locked or incomparable', () => {
+  for(const locked of [true,false]) {
+    const app=setup({routers:true,cash:1e8,owned:['small']});
+    Object.assign(app.context.S.pops.small,{rgen:locked?2:6,usedPorts:16});
+    app.control('router-target').change('3');
+    if(locked)app.context.routerLevel=3;
+    enableRouters(app);app.tick();
+    assert.equal(app.context.S.pops.small.routers,2);
+    assert.equal(app.context.S.pops.small.rgen,locked?2:6);
+    assert.equal(app.routerUpgrades.length,0);
+    assert.match(app.control('router-status').textContent,/Added router/);
+  }
+});
+
+test('blocked replacement, cooldown and unaffordable target upgrades still permit affordable port additions', () => {
+  for(const block of ['fit','cooldown','price']) {
+    const app=setup({routers:true,cash:block==='price'?110000:1e8,owned:['small']});
+    Object.assign(app.context.S.pops.small,{rgen:1,usedPorts:16});
+    app.control('router-target').change('4');
+    if(block==='fit')app.context.S.pops.small.incompatible=true;
+    if(block==='cooldown')app.context.S.pops.small.rupDay=app.context.S.day;
+    enableRouters(app);app.tick();
+    assert.equal(app.context.S.pops.small.routers,2,block);
+    assert.equal(app.context.S.pops.small.rgen,1);
+    assert.equal(app.routerUpgrades.length,0);
+  }
+});
+
+test('router headroom accommodates multi-port optics and stops once enough ports are available', () => {
+  const app=setup({routers:true,cash:1e8,owned:['small','alpha']});
+  Object.assign(app.context.S.pops.small,{rgen:2,usedPorts:13});
+  Object.assign(app.context,{OPT:{optic:{rg:2,lvl:3}},chPorts:()=>4,optMode:()=>({g:3200})});
+  app.context.S.links.push({id:'dark',kind:'df',a:'small',b:'alpha',ready:0,ch:[]});
+  app.context.portsMax=city=>(app.context.S.pops[city].routers||1)*16;
+  app.control('optics-enable').checked=true;
+  enableRouters(app);app.tick();
+  assert.equal(app.context.S.pops.small.routers,2);
+  assert.match(app.control('router-status').textContent,/4 needed for headroom/);
+  app.tick();assert.equal(app.context.S.pops.small.routers,2);
 });
 
 test('router additions only happen when ports are exhausted and stop once capacity is available', () => {

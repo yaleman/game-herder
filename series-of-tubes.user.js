@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Game Herder: Series of Tubes
 // @namespace    game-herder
-// @version      0.2.24
+// @version      0.2.25
 // @description  Manage PoPs, links and network hardware with optional automation and a cash reserve.
 // @match        https://seriesoftub.es/
 // @run-at       document-idle
@@ -519,11 +519,6 @@
       current.maxP <= target.maxP && current.maxLT <= target.maxLT;
   }
 
-  function routerAtLeastTarget(current, target) {
-    return current && target && ['cls', 'cap', 'maxP', 'maxLT'].every(key =>
-      Number.isFinite(current[key]) && Number.isFinite(target[key]) && current[key] >= target[key]);
-  }
-
   function checkRouterUpgrades() {
     if (!routerEnable.checked) return;
     if (typeof S === 'undefined' || S !== routerGame) {
@@ -546,10 +541,7 @@
     try {
       const target = settings.routerTarget, model = RG[target];
       if (!model) return;
-      if (!techOk('rg', target, model.lvl)) {
-        routerStatus.textContent = `Waiting for ${model.n} to unlock.`;
-        return;
-      }
+      const targetUnlocked = techOk('rg', target, model.lvl);
       const cities = game.cities.filter(city => Object.hasOwn(game.pops, city.id)).map(city => {
         const maximum = portsMax(city.id), used = portsUsed(city.id);
         const free = Number.isFinite(maximum) && Number.isFinite(used) ? maximum - used : Infinity;
@@ -565,40 +557,57 @@
       for (const { city, free, utilisation } of cities) {
         const pop = game.pops[city.id];
         const current = RG[pop.rgen || 0];
-        if (routerAtLeastTarget(current, model)) {
-          if (!Number.isFinite(free) || free >= 2) continue;
-          full++;
-          if (typeof ACT.addRouter !== 'function' || typeof routerCost !== 'function' ||
-              typeof RMAX === 'undefined' || !Number.isInteger(RMAX) || RMAX < 1) { blockers.push(`${label(city)}: router-addition support unavailable`); continue; }
-          const generation = pop.rgen || 0, count = pop.routers || 1;
-          if (!Number.isInteger(count) || count < 1 || count >= RMAX) { blockers.push(`${label(city)}: router limit reached (${count}/${RMAX})`); continue; }
-          // Native quote includes the current model and extra chassis/cage costs.
-          const cost = routerCost(pop.rgen || 0, count);
-          if (!canSpendAutomatically(cost)) { blockers.push(`Next: add router at ${label(city)} (${free} free ports) — ${spendingExplanation(cost)}`); continue; }
-          performAutomaticAction(() => ACT.addRouter({ city: city.id }));
-          if (S !== routerGame || S.pops[city.id]?.routers !== count + 1 ||
-              (S.pops[city.id]?.rgen || 0) !== generation || S.cash < settings.reserve) {
-            throw new Error('Router addition did not complete as quoted.');
+        if (!current) continue;
+        // Leave enough room for one usable optic, which can consume several
+        // router ports. Two ports remain the minimum for other connections.
+        let required = 2;
+        if (opticsEnable.checked && typeof OPT !== 'undefined' && typeof chPorts === 'function' && typeof optMode === 'function') {
+          for (const link of S.links || []) {
+            if (link.kind !== 'df' || (link.a !== city.id && link.b !== city.id) || link.ready > S.day) continue;
+            for (const [optic, specification] of Object.entries(OPT)) {
+              if (specification.rg > current.cls || !techOk('opt', optic, specification.lvl) || !(optMode(optic, link)?.g > 0)) continue;
+              const ports = chPorts(optic, city.id, undefined, link);
+              if (Number.isFinite(ports) && ports > required) required = ports;
+            }
           }
-          routerStatus.textContent = `Added router ${count + 1} at ${label(city)} (${current.n}) for ${money.format(cost)}; ${free} free ports before addition.`;
-          return;
         }
-        if (!routerBelowTarget(current, model)) continue;
-        below++;
-        if (pop.rupDay === S.day) { blockers.push(`${label(city)}: same-day router replacement cooldown`); continue; }
-        const fit = modelFits(city.id, target);
-        if (fit) { blockers.push(`${label(city)}: ${fit}`); continue; }
-        // swapCost includes all routers at this PoP and the native trade-in credit.
-        const cost = swapCost(city.id, target);
-        if (!canSpendAutomatically(cost)) { blockers.push(`Next: upgrade ${label(city)} to ${model.n} — ${spendingExplanation(cost)}`); continue; }
-        performAutomaticAction(() => ACT.upRouter({ city: city.id, g: target }));
-        if (S !== routerGame || S.pops[city.id]?.rgen !== target || S.cash < settings.reserve) {
-          throw new Error('Router replacement did not complete as quoted.');
+        const limited = Number.isFinite(free) && free < required;
+        if (limited) full++;
+        const upgrade = routerBelowTarget(current, model);
+        if (upgrade) {
+          below++;
+          const fit = !targetUnlocked ? `waiting for ${model.n} to unlock` :
+            pop.rupDay === S.day ? 'same-day router replacement cooldown' : modelFits(city.id, target);
+          const cost = !fit ? swapCost(city.id, target) : undefined;
+          if (!fit && canSpendAutomatically(cost)) {
+            performAutomaticAction(() => ACT.upRouter({ city: city.id, g: target }));
+            if (S !== routerGame || S.pops[city.id]?.rgen !== target || S.cash < settings.reserve) {
+              throw new Error('Router replacement did not complete as quoted.');
+            }
+            routerStatus.textContent = `Upgraded ${label(city)} to ${model.n} for ${money.format(cost)}. ${utilisation >= 0.8 ? `Congestion priority: ${(utilisation * 100).toFixed(1)}% forwarding utilisation. ` : ''}Prioritised by fewest free ports${Number.isFinite(free) ? ` (${free} before upgrade)` : ' (port count unavailable)'}.`;
+            return;
+          }
+          blockers.push(fit ? `${label(city)}: ${fit}` : `Next: upgrade ${label(city)} to ${model.n} — ${spendingExplanation(cost)}`);
         }
-        routerStatus.textContent = `Upgraded ${label(city)} to ${model.n} for ${money.format(cost)}. ${utilisation >= 0.8 ? `Congestion priority: ${(utilisation * 100).toFixed(1)}% forwarding utilisation. ` : ''}Prioritised by fewest free ports${Number.isFinite(free) ? ` (${free} before upgrade)` : ' (port count unavailable)'}.`;
-        return; // Progress one PoP per tick and recompute financials between swaps.
+        if (!limited) continue;
+        // Port additions use the installed model, regardless of target ranking,
+        // unlock status, replacement fit or cooldown. Never downgrade the site.
+        if (typeof ACT.addRouter !== 'function' || typeof routerCost !== 'function' ||
+            typeof RMAX === 'undefined' || !Number.isInteger(RMAX) || RMAX < 1) { blockers.push(`${label(city)}: router-addition support unavailable`); continue; }
+        const generation = pop.rgen || 0, count = pop.routers || 1;
+        if (!Number.isInteger(count) || count < 1 || count >= RMAX) { blockers.push(`${label(city)}: router limit reached (${count}/${RMAX}); ${free} free ports, ${required} needed`); continue; }
+        const cost = routerCost(generation, count);
+        if (!canSpendAutomatically(cost)) { blockers.push(`Next: add router at ${label(city)} (${free} free ports, ${required} needed) — ${spendingExplanation(cost)}`); continue; }
+        performAutomaticAction(() => ACT.addRouter({ city: city.id }));
+        if (S !== routerGame || S.pops[city.id]?.routers !== count + 1 ||
+            (S.pops[city.id]?.rgen || 0) !== generation || S.cash < settings.reserve) {
+          throw new Error('Router addition did not complete as quoted.');
+        }
+        routerStatus.textContent = `Added router ${count + 1} at ${label(city)} (${current.n}) for ${money.format(cost)}; ${free} free ports before addition, ${required} needed for headroom.`;
+        return;
       }
-      routerStatus.textContent = below || full ? `${below} sites below ${model.n}; ${full} sites at/above target with fewer than two free ports. ${blockers.slice(0, 3).join('; ')}.` :
+      routerStatus.textContent = below || full ? `${below} sites below ${model.n}; ${full} sites need port headroom. ${blockers.slice(0, 3).join('; ')}.` :
+        !targetUnlocked ? `Waiting for ${model.n} to unlock; no sites need port headroom.` :
         'No routers below the selected target or sites needing port headroom.';
     } catch (error) {
       routerEnable.checked = false;
